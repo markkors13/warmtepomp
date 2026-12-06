@@ -30,6 +30,10 @@ const HISTORIE_MS = 5 * 60_000;
 // Schaal van de boilermeter (°C).
 const BOILER_MIN = 20;
 const BOILER_MAX = 70;
+// Energie-integraal: trend over de laatste minuten (ebusd meet eens per minuut).
+const INTEGRAAL_VENSTER_MS = 8 * 60_000;
+// Bij 0 °min stopt de compressor weer (de integraal is dan weer bijgetrokken).
+const INTEGRAAL_STOP = 0;
 
 // Hoofdtoestand uit de statuscode van de buitenunit.
 const SOORTEN = {
@@ -153,6 +157,7 @@ class WarmtepompPanel extends HTMLElement {
     this._historieFout = null;
     this._verbruik = null;
     this._bezig = new Set();
+    this._integraal = [];
   }
 
   // -- levenscyclus ---------------------------------------------------------
@@ -170,6 +175,7 @@ class WarmtepompPanel extends HTMLElement {
       this._herladen = false;
       this._laad();
     }
+    this._volgIntegraal();
     const sleutel = this._stateSleutel();
     if (sleutel !== this._sleutel) {
       this._sleutel = sleutel;
@@ -262,7 +268,84 @@ class WarmtepompPanel extends HTMLElement {
       this._fout = foutTekst(err);
     }
     if (this._tab === "grafieken") this._laadHistorie();
+    if (this._data && !this._integraalGeladen) await this._laadIntegraal();
     this._achtergrondRender();
+  }
+
+  // Laatste minuten van de energie-integraal, zodat de trend direct bekend is.
+  async _laadIntegraal() {
+    const id = this._extern("integraal");
+    if (!id) return;
+    this._integraalGeladen = true;
+    const nu = Date.now();
+    try {
+      const ruw = await this._hass.callWS({
+        type: "history/history_during_period",
+        start_time: new Date(nu - INTEGRAAL_VENSTER_MS).toISOString(),
+        entity_ids: [id],
+        minimal_response: true,
+        no_attributes: true,
+        significant_changes_only: false,
+      });
+      const punten = (ruw?.[id] || [])
+        .map((rij) => ({ t: ms(rij.lu ?? rij.lc ?? rij.last_updated ?? rij.last_changed), v: getal(rij.s ?? rij.state) }))
+        .filter((p) => Number.isFinite(p.t) && p.v !== null);
+      const eigen = this._integraal.filter((p) => !punten.some((q) => q.t === p.t));
+      this._integraal = [...punten, ...eigen].sort((a, b) => a.t - b.t);
+    } catch (err) {
+      this._integraalGeladen = verbindingWeg(err) ? false : true;
+    }
+  }
+
+  // Elke nieuwe meting van de integraal bewaren (alleen het venster).
+  _volgIntegraal() {
+    const st = this._st(this._extern("integraal"));
+    const v = getal(st?.state);
+    const t = ms(st?.last_updated);
+    if (v === null || !Number.isFinite(t)) return;
+    const laatste = this._integraal[this._integraal.length - 1];
+    if (laatste && laatste.t >= t) return;
+    this._integraal.push({ t, v });
+    const grens = t - INTEGRAAL_VENSTER_MS;
+    while (this._integraal.length > 2 && this._integraal[0].t < grens) this._integraal.shift();
+  }
+
+  // Helling (°min per minuut) met kleinste kwadraten over het venster.
+  _integraalTrend() {
+    const grens = Date.now() - INTEGRAAL_VENSTER_MS;
+    const punten = this._integraal.filter((p) => p.t >= grens);
+    if (punten.length < 3 || punten[punten.length - 1].t - punten[0].t < 2 * 60_000) return null;
+    const n = punten.length;
+    const mx = punten.reduce((s, p) => s + p.t, 0) / n;
+    const my = punten.reduce((s, p) => s + p.v, 0) / n;
+    let teller = 0;
+    let noemer = 0;
+    for (const p of punten) {
+      teller += (p.t - mx) * (p.v - my);
+      noemer += (p.t - mx) ** 2;
+    }
+    return noemer ? (teller / noemer) * 60_000 : null;
+  }
+
+  // Waarde met pijl, en wanneer de compressor naar verwachting start of stopt.
+  _integraalTegel() {
+    const waarde = this._rolGetal("integraal");
+    const start = this._rolGetal("integraal_start");
+    const helling = waarde === null ? null : this._integraalTrend();
+    const startTekst = start === null ? "" : `start bij ${fmt(start)}`;
+    let pijl = "";
+    let sub = startTekst;
+    const over = (min) => (min < 1 ? "binnen een minuut" : `over ${Math.ceil(min)} min`);
+    if (helling !== null && helling > 0.3) {
+      pijl = '<span class="trend op" title="loopt op" aria-label="loopt op">▲</span>';
+      sub = waarde >= INTEGRAAL_STOP ? "stopt zo" : `stopt ${over((INTEGRAAL_STOP - waarde) / helling)}`;
+    } else if (helling !== null && helling < -0.3) {
+      pijl = '<span class="trend af" title="loopt af" aria-label="loopt af">▼</span>';
+      sub = start === null ? "" : waarde <= start ? "start zo" : `start ${over((waarde - start) / -helling)} · bij ${fmt(start)}`;
+    } else if (helling !== null) {
+      pijl = '<span class="trend" title="stabiel" aria-label="stabiel">▶</span>';
+    }
+    return this._tegel("Energie-integraal", `${this._metEenheid("integraal", 0)}${pijl}`, sub);
   }
 
   // Geschiedenis voor de grafieken; hooguit eens per vijf minuten opnieuw.
@@ -638,7 +721,7 @@ class WarmtepompPanel extends HTMLElement {
         ${this._tegel("Compressor", compressor === null ? "–" : fmt(compressor), "toerental")}
         ${this._tegel("Doorstroming", this._metEenheid("doorstroming", 0), "")}
         ${this._tegel("Systeemdruk", this._metEenheid("druk", 1), "")}
-        ${this._tegel("Energie-integraal", this._metEenheid("integraal", 0), this._rol("integraal_start") === null ? "" : `start bij ${fmt(this._rol("integraal_start"))}`)}
+        ${this._integraalTegel()}
       </section>
 
       ${this._legionellaKaart(true)}`;
@@ -1118,6 +1201,9 @@ const CSS = `
   .groot small, .middel small { font-size: 15px; font-weight: 400; color: var(--secondary-text-color); margin-left: 2px; }
   .middel small { font-size: 13px; }
   .middel { font-size: 18px; font-weight: 500; margin-top: 2px; }
+  .trend { font-size: 12px; margin-left: 6px; vertical-align: 2px; color: var(--secondary-text-color); }
+  .trend.op { color: var(--wp-warm); }
+  .trend.af { color: var(--wp-water); }
   .rij { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   .rij h2 { margin: 0; }
   .rij-titel { font-size: 15px; font-weight: 500; }
