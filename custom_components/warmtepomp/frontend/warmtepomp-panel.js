@@ -242,8 +242,12 @@ class WarmtepompPanel extends HTMLElement {
     root.addEventListener("change", (ev) => this._wijziging(ev));
     root.addEventListener("input", (ev) => this._invoer(ev));
     this._scroll.addEventListener("scroll", () => (this._gescrold = Date.now()), { passive: true });
-    root.addEventListener("focusout", () => {
+    root.addEventListener("focusout", (ev) => {
+      this._tijdBevestigen(ev.target);
       if (this._uitgesteld) setTimeout(() => this._render(), 0);
+    });
+    root.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") this._tijdBevestigen(ev.target);
     });
     this._resize?.observe(this._main);
     this._sleutel = this._stateSleutel();
@@ -529,18 +533,24 @@ class WarmtepompPanel extends HTMLElement {
   _wijziging(ev) {
     const el = ev.target;
     if (!el.dataset.run || !el.dataset.veld) return;
-    const veld = el.dataset.veld;
-    if ((veld === "start" || veld === "einde") && el.value) {
-      const run = this._run(el.dataset.run);
-      const ander = veld === "start" ? run?.einde : run?.start;
-      if (el.value.slice(0, 5) === ander) {
-        this._melding("Start- en eindtijd mogen niet gelijk zijn.");
-        el.value = run[veld];
-        return;
-      }
-      this._runWijzigen(el.dataset.run, { [veld]: el.value.slice(0, 5) });
+    // Tijden pas bewaren als de kiezer dicht is (focus weg of Enter): iOS
+    // stuurt al een change bij elke draai aan het wiel, vóór "Gereed".
+    if (el.dataset.veld === "temperatuur") this._runWijzigen(el.dataset.run, { temperatuur: Number(el.value) });
+  }
+
+  _tijdBevestigen(el) {
+    const veld = el?.dataset?.veld;
+    if (!el?.dataset?.run || (veld !== "start" && veld !== "einde") || !el.value) return;
+    const run = this._run(el.dataset.run);
+    const waarde = el.value.slice(0, 5);
+    if (!run || run[veld] === waarde) return;
+    const ander = veld === "start" ? run.einde : run.start;
+    if (waarde === ander) {
+      this._melding("Start- en eindtijd mogen niet gelijk zijn.");
+      el.value = run[veld];
+      return;
     }
-    if (veld === "temperatuur") this._runWijzigen(el.dataset.run, { temperatuur: Number(el.value) });
+    this._runWijzigen(el.dataset.run, { [veld]: waarde });
   }
 
   _invoer(ev) {
