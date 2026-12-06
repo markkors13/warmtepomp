@@ -1,0 +1,21 @@
+{
+  "domain": "warmtepomp",
+  "name": "Warmtepomp",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom",
+    "websocket_api",
+    "history",
+    "recorder"
+  ],
+  "documentation": "https://github.com/OWNER/warmtepomp",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/OWNER/warmtepomp/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

@@ -1,0 +1,125 @@
+"""Constanten voor de Warmtepomp-integratie.
+
+Importeert bewust niets uit Home Assistant, zodat pure modules het ook
+kunnen gebruiken.
+"""
+
+from __future__ import annotations
+
+DOMAIN = "warmtepomp"
+
+# Rollen van de gekoppelde entiteiten (sleutels in entry.data).
+CONF_BOILER_DOEL = "boiler_doel"
+CONF_BOILER = "boiler"
+CONF_STATUS = "status"
+CONF_BINNEN = "binnen"
+CONF_BINNEN_WENS = "binnen_wens"
+CONF_BUITEN = "buiten"
+CONF_BUITEN_GEM = "buiten_gem"
+CONF_AANVOER = "aanvoer"
+CONF_AANVOER_WENS = "aanvoer_wens"
+CONF_RETOUR = "retour"
+CONF_DELTA_T = "delta_t"
+CONF_VERMOGEN = "vermogen"
+CONF_OPBRENGST = "opbrengst"
+CONF_COMPRESSOR = "compressor"
+CONF_INTEGRAAL = "integraal"
+CONF_INTEGRAAL_START = "integraal_start"
+CONF_DRUK = "druk"
+CONF_DOORSTROMING = "doorstroming"
+CONF_COP_VERWARMING = "cop_verwarming"
+CONF_COP_WARM_WATER = "cop_warm_water"
+CONF_ENERGIE_VERWARMING = "energie_verwarming"
+CONF_ENERGIE_WARM_WATER = "energie_warm_water"
+CONF_ENERGIE_KOELEN = "energie_koelen"
+CONF_LUCHTVOCHTIGHEID = "luchtvochtigheid"
+CONF_DAUWPUNT = "dauwpunt"
+CONF_STOOKLIJN = "stooklijn"
+CONF_MIN_AANVOER = "min_aanvoer"
+CONF_KAMERMODULATIE = "kamermodulatie"
+CONF_STROOMPRIJS = "stroomprijs"
+
+# (rol, domeinen, verplicht). Volgorde = volgorde in het formulier.
+ENTITEIT_VELDEN: list[tuple[str, list[str], bool]] = [
+    (CONF_BOILER_DOEL, ["number"], True),
+    (CONF_BOILER, ["sensor"], True),
+    (CONF_STATUS, ["sensor"], False),
+    (CONF_BINNEN, ["sensor"], False),
+    (CONF_BINNEN_WENS, ["number", "sensor"], False),
+    (CONF_BUITEN, ["sensor"], False),
+    (CONF_BUITEN_GEM, ["number", "sensor"], False),
+    (CONF_AANVOER, ["sensor"], False),
+    (CONF_AANVOER_WENS, ["sensor"], False),
+    (CONF_RETOUR, ["sensor"], False),
+    (CONF_DELTA_T, ["sensor"], False),
+    (CONF_VERMOGEN, ["sensor"], False),
+    (CONF_OPBRENGST, ["sensor"], False),
+    (CONF_COMPRESSOR, ["sensor"], False),
+    (CONF_INTEGRAAL, ["sensor"], False),
+    (CONF_INTEGRAAL_START, ["number", "sensor"], False),
+    (CONF_DRUK, ["sensor"], False),
+    (CONF_DOORSTROMING, ["sensor"], False),
+    (CONF_COP_VERWARMING, ["sensor"], False),
+    (CONF_COP_WARM_WATER, ["sensor"], False),
+    (CONF_ENERGIE_VERWARMING, ["sensor"], False),
+    (CONF_ENERGIE_WARM_WATER, ["sensor"], False),
+    (CONF_ENERGIE_KOELEN, ["sensor"], False),
+    (CONF_LUCHTVOCHTIGHEID, ["sensor"], False),
+    (CONF_DAUWPUNT, ["sensor"], False),
+    (CONF_STOOKLIJN, ["sensor", "number"], False),
+    (CONF_MIN_AANVOER, ["number", "sensor"], False),
+    (CONF_KAMERMODULATIE, ["select", "sensor"], False),
+    (CONF_STROOMPRIJS, ["sensor"], False),
+]
+
+# Standaardwaarden, gecontroleerd in Home Assistant op 2026-12-06.
+STANDAARD_ENTITEITEN: dict[str, str] = {
+    CONF_BOILER_DOEL: "number.ebusd_ctlv_warmwassertempdesired",
+    CONF_BOILER: "sensor.ebusd_ctlv_ebusd_ctlv_warmwasserstoragetemp_tempv",
+    CONF_STATUS: "sensor.ebusd_hmu00_ebusd_hmu00_statuscode",
+    CONF_BINNEN: "sensor.ebusd_ctlv_ebusd_ctlv_z1roomtemp_tempv",
+    CONF_BINNEN_WENS: "number.ebusd_ctlv_z1actualroomtempdesired",
+    CONF_BUITEN: "sensor.ebusd_broadcast_ebusd_broadcast_outsidetemp_temp2",
+    CONF_BUITEN_GEM: "number.ebusd_ctlv_outsidetempavg",
+    CONF_AANVOER: "sensor.ebusd_hmu00_ebusd_hmu00_flowtemp",
+    CONF_AANVOER_WENS: "sensor.ebusd_ctlv_ebusd_ctlv_hc1actualflowtempdesired_tempv",
+    CONF_RETOUR: "sensor.ebusd_hmu00_ebusd_hmu00_returntemp_temps2",
+    CONF_DELTA_T: "sensor.delta_t",
+    CONF_VERMOGEN: "sensor.ebusd_hmu00_ebusd_hmu00_currentconsumedpower",
+    CONF_OPBRENGST: "sensor.ebusd_hmu00_ebusd_hmu00_currentyieldpower",
+    CONF_COMPRESSOR: "sensor.ebusd_hmu00_ebusd_hmu00_compressorspeedsensor",
+    CONF_INTEGRAAL: "sensor.ebusd_hmu00_ebusd_hmu00_energyintegral_integral",
+    CONF_INTEGRAAL_START: "number.ebusd_hmu00_energyintegralstartheating",
+    CONF_DRUK: "sensor.ebusd_ctlv_ebusd_ctlv_waterpressuresensor_pressv",
+    CONF_DOORSTROMING: "sensor.ebusd_hmu00_ebusd_hmu00_heatingflowsensor",
+    CONF_COP_VERWARMING: "sensor.ebusd_hmu00_ebusd_hmu00_copheatingmonthsensor",
+    CONF_COP_WARM_WATER: "sensor.ebusd_hmu00_ebusd_hmu00_copwarmwatermonthsensor",
+    CONF_ENERGIE_VERWARMING: "sensor.warmtepomp_energie_verwarming",
+    CONF_ENERGIE_WARM_WATER: "sensor.warmtepomp_energie_warm_water",
+    CONF_ENERGIE_KOELEN: "sensor.warmtepomp_energie_koelen",
+    CONF_LUCHTVOCHTIGHEID: "sensor.ebusd_ctlv_z1roomhumidity",
+    CONF_DAUWPUNT: "sensor.thermal_comfort_dew_point",
+    CONF_STOOKLIJN: "sensor.ebusd_ctlv_ebusd_ctlv_hc1heatcurve",
+    CONF_MIN_AANVOER: "number.ebusd_ctlv_hc1minflowtempdesired",
+    CONF_KAMERMODULATIE: "select.ebusd_ctlv_hc1roomtempswitchon",
+    CONF_STROOMPRIJS: "sensor.totale_stroomprijs",
+}
+
+# Opties.
+CONF_MELDING_DIENST = "melding_dienst"
+# Waarde van melding_dienst voor "geen pushmelding" (alleen een melding in HA).
+MELDING_UIT = "uit"
+CONF_NORMALE_TEMPERATUUR = "normale_temperatuur"
+STANDAARD_NORMALE_TEMPERATUUR = 50
+
+# Opslag.
+OPSLAG_SLEUTEL = DOMAIN
+OPSLAG_VERSIE = 1
+
+# Paneel.
+PANEEL_URL = "warmtepomp"
+PANEEL_COMPONENT = "warmtepomp-panel"
+PANEEL_STATISCH = "/warmtepomp_static"
+
+# Signaal voor entiteiten als de legionella-toestand verandert.
+SIGNAAL_BIJGEWERKT = f"{DOMAIN}_bijgewerkt"

@@ -1,0 +1,195 @@
+"""Gedrag van LegionellaBeheer met een nagebootste Home Assistant.
+
+Vereist het pakket `homeassistant` (wel geïnstalleerd, maar geen draaiende
+instantie): opslag, timers en diensten worden vervangen door simpele nepjes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+
+pytest.importorskip("homeassistant")
+
+from custom_components.warmtepomp import beheer as beheer_module  # noqa: E402
+from custom_components.warmtepomp.beheer import LegionellaBeheer  # noqa: E402
+from custom_components.warmtepomp.const import (  # noqa: E402
+    CONF_BOILER,
+    CONF_BOILER_DOEL,
+    CONF_MELDING_DIENST,
+)
+
+AMS = ZoneInfo("Europe/Amsterdam")
+DOEL = "number.boiler_doel"
+BOILER = "sensor.boiler"
+
+
+class NepStore:
+    def __init__(self, *args, **kwargs):
+        self.data = None
+
+    async def async_load(self):
+        return self.data
+
+    async def async_save(self, data):
+        self.data = data
+
+    def async_delay_save(self, functie, vertraging):
+        self.data = functie()
+
+
+class NepHass:
+    def __init__(self):
+        self.states = {}
+        self.aanroepen = []
+        self.taken = []
+        self.services = SimpleNamespace(async_call=self._call, async_services_for_domain=lambda d: {})
+
+    async def _call(self, domein, dienst, data, blocking=False):
+        self.aanroepen.append((domein, dienst, data))
+        if (domein, dienst) == ("number", "set_value"):
+            self.zet(data["entity_id"], data["value"])
+
+    def zet(self, entity_id, waarde):
+        self.states[entity_id] = SimpleNamespace(state=str(waarde))
+
+    def async_create_task(self, coro, eager_start=False):
+        self.taken.append(asyncio.ensure_future(coro))
+
+
+@pytest.fixture
+def omgeving(monkeypatch):
+    klok = {"nu": datetime(2026, 12, 6, 12, 0, tzinfo=AMS)}
+    timers = []
+    monkeypatch.setattr(beheer_module, "Store", NepStore)
+    monkeypatch.setattr(beheer_module.dt_util, "now", lambda: klok["nu"])
+    monkeypatch.setattr(beheer_module.dt_util, "get_default_time_zone", lambda: AMS)
+    monkeypatch.setattr(
+        beheer_module, "async_track_point_in_utc_time",
+        lambda hass, actie, moment: timers.append(moment) or (lambda: None),
+    )
+    monkeypatch.setattr(
+        beheer_module, "async_track_state_change_event", lambda hass, ids, actie: (lambda: None)
+    )
+    monkeypatch.setattr(beheer_module, "async_dispatcher_send", lambda *a: None)
+    meldingen = []
+    monkeypatch.setattr(
+        beheer_module.persistent_notification, "async_create",
+        lambda hass, tekst, title=None, notification_id=None: meldingen.append(title),
+    )
+    hass = NepHass()
+    hass.zet(DOEL, 50)
+    hass.zet(BOILER, 48)
+    entry = SimpleNamespace(
+        data={CONF_BOILER_DOEL: DOEL, CONF_BOILER: BOILER},
+        options={CONF_MELDING_DIENST: "uit"},
+        entry_id="abc",
+    )
+    return SimpleNamespace(hass=hass, entry=entry, klok=klok, timers=timers, meldingen=meldingen)
+
+
+async def _beheer(o) -> LegionellaBeheer:
+    beheer = LegionellaBeheer(o.hass, o.entry)
+    await beheer.async_laad()
+    return beheer
+
+
+async def test_standaardrun_en_timer(omgeving):
+    beheer = await _beheer(omgeving)
+    assert [run.id for run in beheer.runs] == ["zondag"]
+    await beheer.async_evalueer()
+    assert beheer.lopend is None
+    assert omgeving.timers[-1] == datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+
+
+async def test_start_en_einde(omgeving):
+    o = omgeving
+    beheer = await _beheer(o)
+    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    assert float(o.hass.states[DOEL].state) == 65
+    assert beheer.lopend["vorige"] == 50
+    assert o.meldingen == ["Legionellarun gestart"]
+    assert o.timers[-1] == datetime(2026, 12, 6, 17, 30, tzinfo=AMS)
+
+    # Boiler warmt op; nogmaals evalueren verandert niets.
+    beheer.lopend["hoogste"] = 64.5
+    await beheer.async_evalueer()
+    assert len([a for a in o.hass.aanroepen if a[1] == "set_value"]) == 1
+
+    o.klok["nu"] = datetime(2026, 12, 6, 17, 30, tzinfo=AMS)
+    await beheer.async_evalueer()
+    assert float(o.hass.states[DOEL].state) == 50
+    assert beheer.lopend is None
+    assert beheer.laatste["gehaald"] is True
+    assert o.meldingen[-1] == "Legionellarun klaar"
+    assert o.timers[-1] == datetime(2026, 12, 13, 16, 0, tzinfo=AMS)
+
+
+async def test_herstart_midden_in_run_zet_terug(omgeving):
+    o = omgeving
+    beheer = await _beheer(o)
+    o.klok["nu"] = datetime(2026, 12, 6, 16, 10, tzinfo=AMS)
+    await beheer.async_evalueer()
+    opslag = beheer._store.data
+
+    # HA staat uit tot na het einde; daarna opnieuw laden uit de opslag.
+    tweede = LegionellaBeheer(o.hass, o.entry)
+    tweede._store.data = opslag
+    await tweede.async_laad()
+    o.klok["nu"] = datetime(2026, 12, 6, 19, 0, tzinfo=AMS)
+    await tweede.async_evalueer()
+    assert float(o.hass.states[DOEL].state) == 50
+    assert tweede.lopend is None
+
+
+async def test_boiler_stond_al_hoog(omgeving):
+    o = omgeving
+    o.hass.zet(DOEL, 65)
+    beheer = await _beheer(o)
+    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    assert beheer.lopend["vorige"] == 50.0  # normale temperatuur
+
+
+async def test_stoppen_start_niet_opnieuw(omgeving):
+    o = omgeving
+    beheer = await _beheer(o)
+    o.klok["nu"] = datetime(2026, 12, 6, 16, 15, tzinfo=AMS)
+    await beheer.async_evalueer()
+    await beheer.async_stop_lopend()
+    assert float(o.hass.states[DOEL].state) == 50
+    assert beheer.laatste["gestopt"] is True
+    o.klok["nu"] = datetime(2026, 12, 6, 16, 45, tzinfo=AMS)
+    await beheer.async_evalueer()
+    assert beheer.lopend is None
+    o.klok["nu"] = datetime(2026, 12, 6, 17, 30, tzinfo=AMS)
+    await beheer.async_evalueer()
+    assert beheer.overslaan_tot is None
+
+
+async def test_onbeschikbaar_probeert_opnieuw(omgeving):
+    o = omgeving
+    o.hass.states[DOEL] = SimpleNamespace(state="unavailable")
+    beheer = await _beheer(o)
+    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    assert beheer.lopend is None
+    assert o.timers[-1] == datetime(2026, 12, 6, 16, 1, tzinfo=AMS)
+
+
+async def test_run_uitzetten_tijdens_run(omgeving):
+    o = omgeving
+    beheer = await _beheer(o)
+    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    run = beheer.runs[0]
+    from dataclasses import replace
+
+    await beheer.async_bewaar_run(replace(run, actief=False))
+    assert beheer.lopend is None
+    assert float(o.hass.states[DOEL].state) == 50

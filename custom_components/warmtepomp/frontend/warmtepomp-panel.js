@@ -1,0 +1,1237 @@
+/*
+ * Warmtepomp – zijbalkpaneel voor Home Assistant.
+ *
+ * Eén bestand zonder build-stap of externe bibliotheken, in dezelfde stijl
+ * als de Laadplanner. Live waarden komen uit `hass.states` (welke entiteiten
+ * staat in de integratie); legionellaruns uit de websocket-API
+ * (`warmtepomp/data`); grafieken uit de geschiedenis en statistieken van HA.
+ */
+
+const EIGEN = {
+  lopend: "binary_sensor.warmtepomp_legionellarun",
+  volgende: "sensor.warmtepomp_volgende_legionellarun",
+};
+const DAGEN = ["ma", "di", "wo", "do", "vr", "za", "zo"];
+// Standaard voor een nieuwe run: zondag 16:00–17:30, 65 °C.
+const NIEUWE_RUN = { dagen: [6], start: "16:00", einde: "17:30", temperatuur: 65, actief: true };
+const TABS = [
+  ["status", "Status"],
+  ["grafieken", "Grafieken"],
+  ["instellingen", "Instellingen"],
+];
+const BEREIKEN = [
+  ["12", "12 uur"],
+  ["24", "24 uur"],
+  ["72", "3 dagen"],
+  ["168", "week"],
+];
+const VERVERS_MS = 60_000;
+const HISTORIE_MS = 5 * 60_000;
+// Schaal van de boilermeter (°C).
+const BOILER_MIN = 20;
+const BOILER_MAX = 70;
+
+// Hoofdtoestand uit de statuscode van de buitenunit.
+const SOORTEN = {
+  verwarmen: ["Verwarmen", "var(--wp-warm)"],
+  warm_water: ["Warm water", "var(--wp-water)"],
+  koelen: ["Koelen", "var(--wp-koel)"],
+  ontdooien: ["Ontdooien", "var(--wp-koel)"],
+  standby: ["Stand-by", "var(--secondary-text-color)"],
+  vorst: ["Vorstbeveiliging", "var(--wp-koel)"],
+  melding: ["Melding", "var(--warning-color, #e6a100)"],
+  onbekend: ["Onbekend", "var(--secondary-text-color)"],
+};
+const DETAILS = {
+  "Compressor active": "compressor draait",
+  "Compressor blocked": "compressor geblokkeerd",
+  "Compressor shutdown": "compressor uitgeschakeld",
+  Prerun: "voorloop",
+  Overrun: "nadraaien",
+  "Immersion heater active": "elektrisch element aan",
+  "Immersion Heater active": "elektrisch element aan",
+  "Immersion Heater shutdown": "elektrisch element uitgeschakeld",
+  "Immersion Heater blocked": "elektrisch element geblokkeerd",
+};
+
+const soortVan = (status) => {
+  if (!status) return ["onbekend", ""];
+  const [hoofd, detail] = status.split(":").map((s) => s.trim());
+  const vertaald = detail ? DETAILS[detail] || detail : "";
+  if (hoofd === "Heating") return ["verwarmen", vertaald];
+  if (hoofd === "Warm Water") return ["warm_water", vertaald];
+  if (hoofd === "Cooling") return ["koelen", vertaald];
+  if (status === "Standby") return ["standby", ""];
+  if (status === "Frost protection") return ["vorst", ""];
+  if (status.startsWith("Deicing active")) return ["ontdooien", ""];
+  return ["melding", status];
+};
+
+const esc = (tekst) =>
+  String(tekst ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+const getal = (waarde) => {
+  const n = typeof waarde === "number" ? waarde : parseFloat(waarde);
+  return Number.isFinite(n) ? n : null;
+};
+
+const fmt = (waarde, decimalen = 0) => {
+  const n = getal(waarde);
+  if (n === null) return "–";
+  return n.toLocaleString("nl-NL", { minimumFractionDigits: decimalen, maximumFractionDigits: decimalen });
+};
+const graden = (waarde, decimalen = 1) => (getal(waarde) === null ? "–" : `${fmt(waarde, decimalen)} °C`);
+
+// Werk `oud` bij naar `nieuw` zonder bestaande elementen te vervangen: alleen
+// teksten, attributen en ontbrekende/overtollige kinderen. Een element dat
+// tijdens een scrollgebaar (touchpad) verdwijnt, breekt dat gebaar af.
+const morph = (oud, nieuw) => {
+  if (oud.nodeType !== nieuw.nodeType || oud.nodeName !== nieuw.nodeName) {
+    oud.replaceWith(nieuw);
+    return;
+  }
+  if (oud.nodeType !== Node.ELEMENT_NODE) {
+    if (oud.nodeValue !== nieuw.nodeValue) oud.nodeValue = nieuw.nodeValue;
+    return;
+  }
+  for (const { name } of [...oud.attributes]) {
+    if (!nieuw.hasAttribute(name)) oud.removeAttribute(name);
+  }
+  for (const { name, value } of nieuw.attributes) {
+    if (oud.getAttribute(name) !== value) oud.setAttribute(name, value);
+  }
+  if (oud.nodeName === "INPUT" || oud.nodeName === "SELECT" || oud.nodeName === "TEXTAREA") {
+    if (oud.value !== nieuw.value) oud.value = nieuw.value;
+    if (oud.checked !== nieuw.checked) oud.checked = nieuw.checked;
+  }
+  morphKinderen(oud, nieuw);
+};
+
+const morphKinderen = (oud, nieuw) => {
+  const oudeKinderen = [...oud.childNodes];
+  const nieuweKinderen = [...nieuw.childNodes];
+  nieuweKinderen.forEach((kind, i) => {
+    if (i < oudeKinderen.length) morph(oudeKinderen[i], kind);
+    else oud.appendChild(kind);
+  });
+  for (const kind of oudeKinderen.slice(nieuweKinderen.length)) kind.remove();
+};
+
+// Zet `html` in `doel`; doet niets als er niets veranderd is.
+const vervang = (doel, html) => {
+  if (doel._html === html) return;
+  doel._html = html;
+  const sjabloon = document.createElement("template");
+  sjabloon.innerHTML = html;
+  morphKinderen(doel, sjabloon.content);
+};
+
+// Achtergrond-updates wachten tot zo lang na de laatste scrollbeweging.
+const SCROLL_RUST_MS = 400;
+
+const foutTekst = (err) =>
+  err?.message || err?.error?.message || (typeof err === "object" ? JSON.stringify(err) : String(err));
+// ERR_CONNECTION_LOST (3) uit home-assistant-js-websocket.
+const verbindingWeg = (err) => err === 3 || err?.code === 3 || err?.error?.code === 3;
+
+// Tijdstempel uit de geschiedenis: seconden (lu/lc) of ISO-tekst.
+const ms = (waarde) => (typeof waarde === "number" ? (waarde > 1e11 ? waarde : waarde * 1000) : Date.parse(waarde));
+
+class WarmtepompPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._tab = (location.hash || "").replace("#", "") || "status";
+    if (!TABS.some(([id]) => id === this._tab)) this._tab = "status";
+    this._data = null;
+    this._fout = null;
+    this._sleutel = "";
+    this._uitgesteld = false;
+    this._grafiekBreedte = 340;
+    this._bereik = "24";
+    this._historie = null;
+    this._historieFout = null;
+    this._verbruik = null;
+    this._bezig = new Set();
+  }
+
+  // -- levenscyclus ---------------------------------------------------------
+
+  set hass(hass) {
+    const eerste = !this._hass;
+    this._hass = hass;
+    if (this._menu) this._menu.hass = hass;
+    if (eerste) {
+      this._bouw();
+      this._laad();
+      return;
+    }
+    if (this._herladen && hass.connected !== false) {
+      this._herladen = false;
+      this._laad();
+    }
+    const sleutel = this._stateSleutel();
+    if (sleutel !== this._sleutel) {
+      this._sleutel = sleutel;
+      this._achtergrondRender();
+    }
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  set narrow(narrow) {
+    this._narrow = narrow;
+    if (this._menu) {
+      this._menu.narrow = narrow;
+      this._menu.style.display = narrow ? "" : "none";
+    }
+  }
+
+  set panel(panel) {
+    this._panel = panel;
+  }
+
+  connectedCallback() {
+    this._timer = setInterval(() => this._laad(), VERVERS_MS);
+    this._resize = new ResizeObserver(() => {
+      const breedte = this._main?.clientWidth;
+      if (breedte && breedte !== this._mainBreedte) {
+        this._mainBreedte = breedte;
+        this._render();
+      }
+    });
+    if (this._main) this._resize.observe(this._main);
+    if (this._hass && this._main) this._laad();
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    clearTimeout(this._scrollWacht);
+    this._scrollWacht = null;
+    this._resize?.disconnect();
+  }
+
+  _bouw() {
+    const root = this.shadowRoot;
+    root.innerHTML = `<style>${CSS}</style>
+      <div class="kop">
+        <span class="menu"></span>
+        <div class="titel">Warmtepomp</div>
+      </div>
+      <nav class="tabs" role="tablist"></nav>
+      <div class="scroll"><main></main></div>`;
+    this._main = root.querySelector("main");
+    this._scroll = root.querySelector(".scroll");
+    this._tabs = root.querySelector(".tabs");
+    if (customElements.get("ha-menu-button")) {
+      this._menu = document.createElement("ha-menu-button");
+      this._menu.hass = this._hass;
+      this._menu.narrow = this._narrow;
+      this._menu.style.display = this._narrow ? "" : "none";
+      root.querySelector(".menu").appendChild(this._menu);
+    }
+    root.addEventListener("click", (ev) => this._klik(ev));
+    root.addEventListener("change", (ev) => this._wijziging(ev));
+    root.addEventListener("input", (ev) => this._invoer(ev));
+    this._scroll.addEventListener("scroll", () => (this._gescrold = Date.now()), { passive: true });
+    root.addEventListener("focusout", () => {
+      if (this._uitgesteld) setTimeout(() => this._render(), 0);
+    });
+    this._resize?.observe(this._main);
+    this._sleutel = this._stateSleutel();
+    this._render();
+  }
+
+  async _laad() {
+    if (!this._hass) return;
+    if (this._hass.connected === false) {
+      this._herladen = true;
+      return;
+    }
+    try {
+      this._data = await this._hass.callWS({ type: "warmtepomp/data" });
+      this._fout = null;
+      this._herladen = false;
+    } catch (err) {
+      if (verbindingWeg(err)) {
+        this._herladen = true;
+        return;
+      }
+      this._fout = foutTekst(err);
+    }
+    if (this._tab === "grafieken") this._laadHistorie();
+    this._achtergrondRender();
+  }
+
+  // Geschiedenis voor de grafieken; hooguit eens per vijf minuten opnieuw.
+  async _laadHistorie(forceer = false) {
+    if (!this._data || this._historieBezig) return;
+    const nu = Date.now();
+    if (!forceer && this._historie?.bereik === this._bereik && nu - this._historie.geladen < HISTORIE_MS) return;
+    const rollen = ["binnen", "buiten", "boiler", "boiler_doel", "aanvoer", "aanvoer_wens", "retour", "vermogen", "opbrengst", "status"];
+    const ids = [...new Set(rollen.map((rol) => this._extern(rol)).filter(Boolean))];
+    if (!ids.length) return;
+    this._historieBezig = true;
+    const van = nu - Number(this._bereik) * 3_600_000;
+    try {
+      const ruw = await this._hass.callWS({
+        type: "history/history_during_period",
+        start_time: new Date(van).toISOString(),
+        end_time: new Date(nu).toISOString(),
+        entity_ids: ids,
+        minimal_response: true,
+        no_attributes: true,
+        significant_changes_only: false,
+      });
+      const reeksen = {};
+      for (const [id, rijen] of Object.entries(ruw || {})) {
+        reeksen[id] = rijen
+          .map((rij) => ({ t: ms(rij.lu ?? rij.lc ?? rij.last_updated ?? rij.last_changed), s: rij.s ?? rij.state }))
+          .filter((p) => Number.isFinite(p.t));
+      }
+      this._historie = { bereik: this._bereik, van, tot: nu, geladen: nu, reeksen };
+      this._historieFout = null;
+    } catch (err) {
+      if (!verbindingWeg(err)) this._historieFout = foutTekst(err);
+    }
+    await this._laadVerbruik();
+    this._historieBezig = false;
+    this._achtergrondRender();
+  }
+
+  // Verbruik per dag (14 dagen) uit de langetermijnstatistieken.
+  async _laadVerbruik() {
+    const ids = ["energie_verwarming", "energie_warm_water", "energie_koelen"].map((rol) => this._extern(rol)).filter(Boolean);
+    if (!ids.length) return;
+    const begin = new Date();
+    begin.setHours(0, 0, 0, 0);
+    begin.setDate(begin.getDate() - 13);
+    try {
+      const ruw = await this._hass.callWS({
+        type: "recorder/statistics_during_period",
+        start_time: begin.toISOString(),
+        statistic_ids: ids,
+        period: "day",
+        types: ["change"],
+      });
+      this._verbruik = { begin: begin.getTime(), reeksen: ruw || {} };
+    } catch (err) {
+      if (!verbindingWeg(err)) this._historieFout = foutTekst(err);
+    }
+  }
+
+  _achtergrondRender() {
+    const rust = SCROLL_RUST_MS - (Date.now() - (this._gescrold || 0));
+    if (rust <= 0) {
+      this._render();
+      return;
+    }
+    if (!this._scrollWacht) {
+      this._scrollWacht = setTimeout(() => {
+        this._scrollWacht = null;
+        this._achtergrondRender();
+      }, rust);
+    }
+  }
+
+  _stateSleutel() {
+    const states = this._hass?.states || {};
+    if (!this._ids || this._idsVoor !== this._data) {
+      this._ids = [...Object.values(EIGEN), ...Object.values(this._data?.entiteiten || {})];
+      this._idsVoor = this._data;
+    }
+    return this._ids.map((id) => states[id]?.last_updated || "").join("|");
+  }
+
+  // -- hulpjes --------------------------------------------------------------
+
+  _st(id) {
+    return id ? this._hass?.states?.[id] : undefined;
+  }
+
+  _waarde(id) {
+    const s = this._st(id);
+    if (!s || s.state === "unavailable" || s.state === "unknown") return null;
+    return s.state;
+  }
+
+  _extern(rol) {
+    return this._data?.entiteiten?.[rol];
+  }
+
+  _rol(rol) {
+    return this._waarde(this._extern(rol));
+  }
+
+  _rolGetal(rol) {
+    return getal(this._rol(rol));
+  }
+
+  get _tz() {
+    return this._hass?.config?.time_zone;
+  }
+
+  _tijd(iso, opties = { hour: "2-digit", minute: "2-digit" }) {
+    if (iso === null || iso === undefined) return "–";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "–";
+    return d.toLocaleString("nl-NL", { timeZone: this._tz, ...opties });
+  }
+
+  _dagTijd(iso) {
+    return this._tijd(iso, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  }
+
+  _dag(iso) {
+    return this._tijd(iso, { weekday: "short", day: "numeric", month: "short" });
+  }
+
+  _melding(tekst) {
+    this.dispatchEvent(
+      new CustomEvent("hass-notification", { detail: { message: tekst }, bubbles: true, composed: true }),
+    );
+  }
+
+  _navigeer(pad) {
+    history.pushState(null, "", pad);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+  }
+
+  // -- events ---------------------------------------------------------------
+
+  _klik(ev) {
+    const doel = ev.target.closest("[data-actie]");
+    if (!doel) return;
+    const actie = doel.dataset.actie;
+    const waarde = doel.dataset.waarde;
+    switch (actie) {
+      case "tab":
+        this._tab = waarde;
+        history.replaceState(null, "", `#${waarde}`);
+        if (waarde === "grafieken") this._laadHistorie();
+        this._render();
+        this._scroll.scrollTop = 0;
+        break;
+      case "bereik":
+        this._bereik = waarde;
+        this._render();
+        this._laadHistorie(true);
+        break;
+      case "run-dag":
+        this._runDag(doel.dataset.run, Number(waarde));
+        break;
+      case "run-actief":
+        this._runWijzigen(doel.dataset.run, { actief: waarde !== "aan" });
+        break;
+      case "run-verwijderen":
+        if (confirm("Deze legionellarun verwijderen?")) this._runVerwijderen(doel.dataset.run);
+        break;
+      case "run-toevoegen":
+        this._runBewaren({ ...NIEUWE_RUN }, "run-nieuw");
+        break;
+      case "run-stoppen":
+        if (confirm("De lopende legionellarun nu stoppen? De boiler gaat terug naar de vorige temperatuur.")) this._runStoppen();
+        break;
+      case "opties":
+        this._navigeer("/config/integrations/integration/warmtepomp");
+        break;
+      case "vernieuw":
+        this._laad();
+        break;
+    }
+  }
+
+  _wijziging(ev) {
+    const el = ev.target;
+    if (!el.dataset.run || !el.dataset.veld) return;
+    const veld = el.dataset.veld;
+    if ((veld === "start" || veld === "einde") && el.value) {
+      const run = this._run(el.dataset.run);
+      const ander = veld === "start" ? run?.einde : run?.start;
+      if (el.value.slice(0, 5) === ander) {
+        this._melding("Start- en eindtijd mogen niet gelijk zijn.");
+        el.value = run[veld];
+        return;
+      }
+      this._runWijzigen(el.dataset.run, { [veld]: el.value.slice(0, 5) });
+    }
+    if (veld === "temperatuur") this._runWijzigen(el.dataset.run, { temperatuur: Number(el.value) });
+  }
+
+  _invoer(ev) {
+    const el = ev.target;
+    if (el.type === "range" && el.dataset.toon) {
+      const uit = this.shadowRoot.getElementById(el.dataset.toon);
+      if (uit) uit.textContent = `${el.value} °C`;
+    }
+  }
+
+  // -- legionellaruns -------------------------------------------------------
+
+  _run(id) {
+    return (this._data?.runs || []).find((run) => run.id === id);
+  }
+
+  _runDag(id, dag) {
+    const run = this._run(id);
+    if (!run) return;
+    const dagen = run.dagen.includes(dag) ? run.dagen.filter((d) => d !== dag) : [...run.dagen, dag].sort();
+    if (!dagen.length) {
+      this._melding("Kies minstens één dag.");
+      return;
+    }
+    this._runWijzigen(id, { dagen });
+  }
+
+  _runWijzigen(id, wijziging) {
+    const run = this._run(id);
+    if (!run) return;
+    // Direct tonen; de server bevestigt bij het volgende laden.
+    Object.assign(run, wijziging);
+    this._runBewaren(run, id);
+  }
+
+  async _runBewaren(run, sleutel) {
+    this._bezig.add(sleutel);
+    this._render();
+    try {
+      await this._hass.callWS({
+        type: "warmtepomp/run_bewaren",
+        ...(run.id ? { run_id: run.id } : {}),
+        dagen: run.dagen,
+        start: run.start,
+        einde: run.einde,
+        temperatuur: run.temperatuur,
+        actief: run.actief,
+      });
+    } catch (err) {
+      this._melding(foutTekst(err));
+    } finally {
+      this._bezig.delete(sleutel);
+    }
+    this._laad();
+  }
+
+  async _runVerwijderen(id) {
+    try {
+      await this._hass.callWS({ type: "warmtepomp/run_verwijderen", run_id: id });
+    } catch (err) {
+      this._melding(foutTekst(err));
+    }
+    this._laad();
+  }
+
+  async _runStoppen() {
+    this._bezig.add("stoppen");
+    this._render();
+    try {
+      await this._hass.callWS({ type: "warmtepomp/run_stoppen" });
+    } catch (err) {
+      this._melding(foutTekst(err));
+    } finally {
+      this._bezig.delete("stoppen");
+    }
+    this._laad();
+  }
+
+  // -- render ---------------------------------------------------------------
+
+  _render() {
+    if (!this._main || !this._hass) return;
+    const actief = this.shadowRoot.activeElement;
+    if (actief && ["INPUT", "SELECT", "TEXTAREA"].includes(actief.tagName)) {
+      this._uitgesteld = true;
+      return;
+    }
+    this._uitgesteld = false;
+    vervang(this._tabs, TABS.map(
+      ([id, naam]) =>
+        `<button role="tab" aria-selected="${id === this._tab}" class="${id === this._tab ? "actief" : ""}" data-actie="tab" data-waarde="${id}">${naam}</button>`,
+    ).join(""));
+    if (!this._data && !this._fout) {
+      vervang(this._main, '<div class="kaart">Laden…</div>');
+      return;
+    }
+    if (!this._data) {
+      vervang(this._main, `<div class="kaart waarschuwing">De Warmtepomp-integratie is niet geladen: ${esc(this._fout)} <button class="link" data-actie="vernieuw">Opnieuw</button></div>`);
+      return;
+    }
+    const inhoud = {
+      status: () => this._status(),
+      grafieken: () => this._grafieken(),
+      instellingen: () => this._instellingen(),
+    }[this._tab]();
+    const fout = this._fout
+      ? `<div class="kaart waarschuwing">Gegevens laden mislukt: ${esc(this._fout)} <button class="link" data-actie="vernieuw">Opnieuw</button></div>`
+      : "";
+    vervang(this._main, fout + inhoud);
+    const grafiek = this._main.querySelector(".grafiek");
+    if (grafiek?.clientWidth && Math.abs(grafiek.clientWidth - this._grafiekBreedte) > 1) {
+      this._grafiekBreedte = grafiek.clientWidth;
+      this._render();
+    }
+  }
+
+  // -- Status ---------------------------------------------------------------
+
+  _status() {
+    const boiler = this._rolGetal("boiler");
+    const boilerDoel = this._rolGetal("boiler_doel");
+    const binnen = this._rolGetal("binnen");
+    const wens = this._rolGetal("binnen_wens");
+    const buiten = this._rolGetal("buiten");
+    const buitenGem = this._rolGetal("buiten_gem");
+    const vocht = this._rolGetal("luchtvochtigheid");
+    const dauw = this._rolGetal("dauwpunt");
+    const status = this._rol("status");
+    const [soort, detail] = soortVan(status);
+    const [soortNaam, soortKleur] = SOORTEN[soort];
+    const vermogen = this._rolGetal("vermogen");
+    const opbrengstKw = this._rolGetal("opbrengst");
+    const compressor = this._rolGetal("compressor");
+    const aanvoer = this._rolGetal("aanvoer");
+    const aanvoerWens = this._rolGetal("aanvoer_wens");
+    const retour = this._rolGetal("retour");
+    const deltaT = this._rolGetal("delta_t") ?? (aanvoer !== null && retour !== null ? aanvoer - retour : null);
+    const prijs = this._rolGetal("stroomprijs");
+    const draait = vermogen !== null && vermogen > 50;
+    const copNu = draait && opbrengstKw !== null ? (opbrengstKw * 1000) / vermogen : null;
+    const lopend = this._data.lopend;
+
+    const reden = [
+      detail ? detail.charAt(0).toUpperCase() + detail.slice(1) : "",
+      draait ? `${fmt(vermogen / 1000, 1)} kW opgenomen` : "",
+      draait && opbrengstKw !== null ? `${fmt(opbrengstKw, 1)} kW warmte` : "",
+    ].filter(Boolean).join(" · ");
+
+    const vochtRegel = vocht === null ? "" : `<div class="sub">Luchtvochtigheid ${fmt(vocht)}%${dauw === null ? "" : ` · dauwpunt ${graden(dauw)}`}</div>`;
+
+    return `
+      <section class="kaart held">
+        ${this._meter(boiler, boilerDoel, lopend)}
+        <div class="held-info">
+          <div class="label">Woonkamer</div>
+          <div class="groot">${fmt(binnen, 1)} <small>°C</small></div>
+          ${wens === null ? "" : `<div class="sub">Wenstemperatuur ${graden(wens, 0)}</div>`}
+          <div class="label boven">Buiten</div>
+          <div class="middel">${graden(buiten)}</div>
+          ${buitenGem === null ? "" : `<div class="sub">Gemiddeld 24 uur ${graden(buitenGem)}</div>`}
+          ${vochtRegel}
+        </div>
+      </section>
+
+      <section class="kaart">
+        <div class="rij">
+          <span class="pil" style="--kleur:${soortKleur}">${esc(soortNaam)}</span>
+          ${lopend ? `<span class="chip legionella">legionellarun tot ${this._tijd(lopend.einde)}</span>` : ""}
+        </div>
+        <p class="reden">${esc(reden || (soort === "standby" ? "De warmtepomp staat stil." : ""))}</p>
+      </section>
+
+      <section class="raster">
+        ${this._tegel("Aanvoer", graden(aanvoer), aanvoerWens ? `wens ${graden(aanvoerWens)}` : "", "var(--wp-warm)")}
+        ${this._tegel("Retour", graden(retour), deltaT === null ? "" : `ΔT ${fmt(deltaT, 1)} °C`)}
+        ${this._tegel("Vermogen", vermogen === null ? "–" : `${fmt(vermogen / 1000, 2)} kW`, prijs !== null && vermogen !== null ? `€ ${fmt((vermogen / 1000) * prijs, 2)} per uur` : "")}
+        ${this._tegel("COP nu", copNu === null ? "–" : fmt(copNu, 1), this._copMaand())}
+        ${this._tegel("Compressor", compressor === null ? "–" : fmt(compressor), "toerental")}
+        ${this._tegel("Doorstroming", this._metEenheid("doorstroming", 0), "")}
+        ${this._tegel("Systeemdruk", this._metEenheid("druk", 1), "")}
+        ${this._tegel("Energie-integraal", this._metEenheid("integraal", 0), this._rol("integraal_start") === null ? "" : `start bij ${fmt(this._rol("integraal_start"))}`)}
+      </section>
+
+      ${this._legionellaKaart(true)}`;
+  }
+
+  _metEenheid(rol, decimalen) {
+    const st = this._st(this._extern(rol));
+    const waarde = this._rolGetal(rol);
+    if (waarde === null) return "–";
+    const eenheid = st?.attributes?.unit_of_measurement;
+    return `${fmt(waarde, decimalen)}${eenheid ? ` <small>${esc(eenheid)}</small>` : ""}`;
+  }
+
+  _copMaand() {
+    const verw = this._rolGetal("cop_verwarming");
+    const ww = this._rolGetal("cop_warm_water");
+    const delen = [verw === null ? "" : `verw. ${fmt(verw, 1)}`, ww === null ? "" : `ww ${fmt(ww, 1)}`].filter(Boolean);
+    return delen.length ? `maand: ${delen.join(" · ")}` : "";
+  }
+
+  _meter(boiler, doel, lopend) {
+    const r = 52;
+    const omtrek = 2 * Math.PI * r;
+    const fractie = (t) => Math.max(0, Math.min(1, (t - BOILER_MIN) / (BOILER_MAX - BOILER_MIN)));
+    const deel = boiler === null ? 0 : fractie(boiler);
+    const doelDeel = doel === null ? 0 : fractie(doel);
+    const streep = (t, klasse) => {
+      const hoek = fractie(t) * 2 * Math.PI - Math.PI / 2;
+      return `<line x1="${60 + (r - 9) * Math.cos(hoek)}" y1="${60 + (r - 9) * Math.sin(hoek)}" x2="${60 + (r + 9) * Math.cos(hoek)}" y2="${60 + (r + 9) * Math.sin(hoek)}" class="${klasse}"/>`;
+    };
+    // Boog tot de gewenste temperatuur: wat de boiler nog moet opwarmen.
+    const boog =
+      doelDeel > deel
+        ? `<circle cx="60" cy="60" r="${r}" class="meter-doel ${lopend ? "legionella" : ""}" stroke-dasharray="0 ${deel * omtrek} ${(doelDeel - deel) * omtrek} ${omtrek}" transform="rotate(-90 60 60)"/>`
+        : "";
+    const label = `Boiler ${boiler === null ? "onbekend" : fmt(boiler) + " graden"}${doel === null ? "" : `, gewenst ${fmt(doel)} graden`}`;
+    return `
+      <div class="meter-blok">
+        <svg class="meter" viewBox="0 0 120 120" role="img" aria-label="${label}">
+          <circle cx="60" cy="60" r="${r}" class="meter-bak"/>
+          ${boog}
+          ${deel > 0 ? `<circle cx="60" cy="60" r="${r}" class="meter-vulling" stroke-dasharray="${deel * omtrek} ${omtrek}" transform="rotate(-90 60 60)"/>` : ""}
+          ${doel === null ? "" : streep(doel, `meter-doelstreep ${lopend ? "legionella" : ""}`)}
+          <text x="60" y="62" class="meter-getal">${boiler === null ? "–" : fmt(boiler)}<tspan class="meter-pct">°C</tspan></text>
+          <text x="60" y="82" class="meter-label">boiler</text>
+        </svg>
+        ${doel === null ? "" : `<div class="sub midden"><i class="stip" style="background:${lopend ? "var(--wp-legionella)" : "var(--wp-doel)"}"></i> Gewenst ${graden(doel, 0)}</div>`}
+      </div>`;
+  }
+
+  _tegel(label, waarde, sub, kleur) {
+    return `<div class="tegel">
+      <div class="label">${kleur ? `<i class="stip" style="background:${kleur}"></i>` : ""}${label}</div>
+      <div class="middel">${waarde}</div>
+      ${sub ? `<div class="sub">${sub}</div>` : ""}
+    </div>`;
+  }
+
+  // Lopende of volgende run, plus de vorige. Met `knop` een stopknop.
+  _legionellaKaart(knop) {
+    const d = this._data;
+    const lopend = d.lopend;
+    const laatste = d.laatste;
+    const vorige = laatste
+      ? `<p class="sub">Vorige run ${this._dag(laatste.start)}: ${laatste.hoogste === null || laatste.hoogste === undefined ? "hoogste temperatuur onbekend" : `hoogste ${graden(laatste.hoogste, 0)}`}
+          ${laatste.gestopt ? '<span class="chip">gestopt</span>' : laatste.gehaald ? '<span class="chip goed">gehaald</span>' : '<span class="chip waarschuwing">niet gehaald</span>'}</p>`
+      : "";
+    if (lopend) {
+      return `<section class="kaart legionella-kaart">
+        <div class="rij">
+          <div>
+            <div class="label">Legionellarun loopt</div>
+            <div class="groot">${fmt(lopend.temperatuur)} <small>°C tot ${this._tijd(lopend.einde)}</small></div>
+          </div>
+        </div>
+        <p class="sub">Hoogste boilertemperatuur tot nu toe ${graden(lopend.hoogste, 0)}. Daarna terug naar ${graden(lopend.vorige, 0)}.</p>
+        ${knop ? `<div class="knoppen"><button class="knop licht" data-actie="run-stoppen" ${this._bezig.has("stoppen") ? "disabled" : ""}>Nu stoppen</button></div>` : ""}
+      </section>`;
+    }
+    const v = d.volgende;
+    return `<section class="kaart">
+      <div class="label">Volgende legionellarun</div>
+      ${v
+        ? `<div class="middel">${this._dag(v.start)} · ${this._tijd(v.start)}–${this._tijd(v.einde)}</div>
+           <p class="sub">Boiler naar ${graden(v.temperatuur, 0)}, daarna terug naar de huidige temperatuur.</p>`
+        : '<div class="middel">Geen run gepland</div><p class="sub">Voeg een run toe of zet er een aan via Instellingen.</p>'}
+      ${vorige}
+    </section>`;
+  }
+
+  // -- Grafieken ------------------------------------------------------------
+
+  _grafieken() {
+    const h = this._historie;
+    const segment = `<div class="segment vier" role="radiogroup" aria-label="Periode">${BEREIKEN.map(
+      ([id, naam]) => `<button class="${id === this._bereik ? "actief" : ""}" data-actie="bereik" data-waarde="${id}" role="radio" aria-checked="${id === this._bereik}">${naam}</button>`,
+    ).join("")}</div>`;
+    const fout = this._historieFout ? `<div class="kaart waarschuwing">Geschiedenis laden mislukt: ${esc(this._historieFout)}</div>` : "";
+    if (!h || h.bereik !== this._bereik) {
+      return `${segment}${fout}<div class="kaart">Geschiedenis laden…</div>`;
+    }
+    const B = this._grafiekBreedte;
+    const reeks = (rol, schaal = 1) => {
+      const id = this._extern(rol);
+      return (h.reeksen[id] || [])
+        .map((p) => ({ t: p.t, v: getal(p.s) === null ? null : getal(p.s) * schaal }))
+        .filter((p) => p.v !== null);
+    };
+    // Opbrengst staat in kW, opgenomen vermogen in W.
+    const opbrengstSchaal = this._st(this._extern("opbrengst"))?.attributes?.unit_of_measurement === "W" ? 0.001 : 1;
+    const vermogenSchaal = this._st(this._extern("vermogen"))?.attributes?.unit_of_measurement === "kW" ? 1 : 0.001;
+
+    return `${segment}${fout}
+      <section class="kaart">
+        <h2>Temperatuur binnen en buiten</h2>
+        <div class="grafiek">${this._lijnGrafiek(B, [
+          { data: reeks("binnen"), kleur: "var(--wp-warm)", as: "l" },
+          { data: reeks("buiten"), kleur: "var(--wp-koel)", as: "r", vlak: true },
+        ], { eenheidL: "°", eenheidR: "°", label: "Binnen- en buitentemperatuur" })}</div>
+        <div class="legenda">
+          <span><i style="background:var(--wp-warm)"></i>binnen (links)</span>
+          <span><i style="background:var(--wp-koel)"></i>buiten (rechts)</span>
+        </div>
+      </section>
+
+      <section class="kaart">
+        <h2>Boiler</h2>
+        <div class="grafiek">${this._lijnGrafiek(B, [
+          { data: reeks("boiler_doel"), kleur: "var(--wp-doel)", as: "l", trap: true, streep: true },
+          { data: reeks("boiler"), kleur: "var(--wp-water)", as: "l", vlak: true },
+        ], { eenheidL: "°", minL: 30, maxL: 70, label: "Boilertemperatuur en gewenste temperatuur" })}</div>
+        <div class="legenda">
+          <span><i style="background:var(--wp-water)"></i>boiler</span>
+          <span><i class="lijn streep" style="border-color:var(--wp-doel)"></i>gewenst</span>
+        </div>
+      </section>
+
+      <section class="kaart">
+        <h2>Aanvoer en retour</h2>
+        <div class="grafiek">${this._lijnGrafiek(B, [
+          { data: reeks("aanvoer_wens").filter((p) => p.v > 0), kleur: "var(--secondary-text-color)", as: "l", trap: true, streep: true },
+          { data: reeks("retour"), kleur: "var(--wp-water)", as: "l" },
+          { data: reeks("aanvoer"), kleur: "var(--wp-warm)", as: "l" },
+        ], { eenheidL: "°", label: "Aanvoer-, retour- en gewenste aanvoertemperatuur" })}</div>
+        <div class="legenda">
+          <span><i style="background:var(--wp-warm)"></i>aanvoer</span>
+          <span><i style="background:var(--wp-water)"></i>retour</span>
+          <span><i class="lijn streep" style="border-color:var(--secondary-text-color)"></i>wens</span>
+        </div>
+      </section>
+
+      <section class="kaart">
+        <h2>Vermogen</h2>
+        <div class="grafiek">${this._lijnGrafiek(B, [
+          { data: reeks("vermogen", vermogenSchaal), kleur: "var(--wp-net)", as: "l", trap: true, vlak: true },
+          { data: reeks("opbrengst", opbrengstSchaal), kleur: "var(--wp-warm)", as: "l", trap: true },
+        ], { eenheidL: " kW", minL: 0, label: "Opgenomen vermogen en warmteopbrengst" })}</div>
+        <div class="legenda">
+          <span><i style="background:var(--wp-net)"></i>opgenomen</span>
+          <span><i style="background:var(--wp-warm)"></i>warmte</span>
+        </div>
+      </section>
+
+      <section class="kaart">
+        <h2>Status</h2>
+        <div class="grafiek">${this._statusBalk(B)}</div>
+        <div class="legenda">
+          ${["verwarmen", "warm_water", "koelen", "standby"].map((s) => `<span><i style="background:${SOORTEN[s][1]}"></i>${SOORTEN[s][0].toLowerCase()}</span>`).join("")}
+        </div>
+      </section>
+
+      <section class="kaart">
+        <h2>Verbruik per dag</h2>
+        <div class="grafiek">${this._verbruikGrafiek(B)}</div>
+        <div class="legenda">
+          <span><i style="background:var(--wp-warm)"></i>verwarming</span>
+          <span><i style="background:var(--wp-water)"></i>warm water</span>
+          <span><i style="background:var(--wp-koel)"></i>koelen</span>
+        </div>
+      </section>`;
+  }
+
+  // Lijngrafiek met tijdas over het gekozen bereik; reeksen op as l of r.
+  _lijnGrafiek(breedte, reeksen, opties = {}) {
+    const h = this._historie;
+    if (!reeksen.some((r) => r.data.length)) return '<p class="sub">Geen gegevens in deze periode.</p>';
+    const W = Math.max(280, Math.round(breedte));
+    const H = W < 500 ? 180 : 220;
+    const heeftR = reeksen.some((r) => r.as === "r" && r.data.length);
+    const m = { l: 36, r: heeftR ? 36 : 12, t: 12, b: 24 };
+    const t0 = h.van;
+    const t1 = h.tot;
+    const xt = (t) => m.l + ((Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0)) * (W - m.l - m.r);
+    const schaal = (as) => {
+      const waarden = reeksen.filter((r) => r.as === as).flatMap((r) => r.data.filter((p) => p.t >= t0 - 3_600_000).map((p) => p.v));
+      let lo = opties[`min${as.toUpperCase()}`] ?? Math.min(...waarden);
+      let hi = opties[`max${as.toUpperCase()}`] ?? Math.max(...waarden);
+      lo = Math.min(lo, ...waarden);
+      hi = Math.max(hi, ...waarden);
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;
+      if (hi - lo < 2) {
+        hi += 1;
+        lo -= 1;
+      }
+      const stap = (hi - lo) / 4;
+      const rond = stap >= 5 ? 5 : stap >= 2 ? 2 : stap >= 1 ? 1 : stap >= 0.5 ? 0.5 : 0.1;
+      return { lo: Math.floor(lo / rond) * rond, hi: Math.ceil(hi / rond) * rond };
+    };
+    const assen = { l: schaal("l"), r: heeftR ? schaal("r") : null };
+    const y = (as, v) => {
+      const s = assen[as];
+      return m.t + (1 - (v - s.lo) / (s.hi - s.lo)) * (H - m.t - m.b);
+    };
+    const delen = [];
+    for (const as of ["l", "r"]) {
+      const s = assen[as];
+      if (!s) continue;
+      for (let i = 0; i <= 4; i++) {
+        const v = s.lo + ((s.hi - s.lo) * i) / 4;
+        const yy = y(as, v);
+        if (as === "l") delen.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${yy}" y2="${yy}" class="raster-lijn"/>`);
+        if (i % 2 === 0) {
+          const tekst = `${fmt(v, s.hi - s.lo < 4 ? 1 : 0)}${opties[`eenheid${as.toUpperCase()}`] ?? ""}`;
+          delen.push(as === "l"
+            ? `<text x="${m.l - 5}" y="${yy + 4}" class="as as-l">${tekst}</text>`
+            : `<text x="${W - m.r + 5}" y="${yy + 4}" class="as">${tekst}</text>`);
+        }
+      }
+    }
+    for (const r of reeksen) {
+      if (!r.data.length || !assen[r.as]) continue;
+      // Laatste waarde doortrekken tot nu.
+      const punten = [...r.data, { t: t1, v: r.data[r.data.length - 1].v }];
+      let pad = "";
+      punten.forEach((p, i) => {
+        const xx = xt(p.t).toFixed(1);
+        const yy = y(r.as, p.v).toFixed(1);
+        if (i === 0) pad = `M${xx},${yy}`;
+        else if (r.trap) pad += `H${xx}V${yy}`;
+        else pad += `L${xx},${yy}`;
+      });
+      if (r.vlak) {
+        const basis = (H - m.b).toFixed(1);
+        delen.push(`<path d="${pad}V${basis}H${xt(punten[0].t).toFixed(1)}Z" class="vlak" style="fill:${r.kleur}"/>`);
+      }
+      delen.push(`<path d="${pad}" class="lijn ${r.streep ? "streep" : ""}" style="stroke:${r.kleur}"/>`);
+    }
+    delen.push(this._tijdas(W, H, m, t0, t1, xt));
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opties.label || "Grafiek")}">${delen.join("")}</svg>`;
+  }
+
+  _tijdas(W, H, m, t0, t1, xt) {
+    const uren = (t1 - t0) / 3_600_000;
+    const stap =
+      uren <= 12 ? (W < 500 ? 3 : 2)
+      : uren <= 24 ? (W < 500 ? 6 : 3)
+      : uren <= 72 ? (W < 500 ? 12 : 6)
+      : 24;
+    const delen = [];
+    const eerste = new Date(t0);
+    eerste.setMinutes(0, 0, 0);
+    for (let t = eerste.getTime() + 3_600_000; t < t1; t += 3_600_000) {
+      const uur = Number(new Date(t).toLocaleString("en-GB", { timeZone: this._tz, hour: "2-digit", hour12: false }));
+      if (uur % stap !== 0) continue;
+      const xx = xt(t);
+      const tekst = uur === 0 ? new Date(t).toLocaleString("nl-NL", { timeZone: this._tz, weekday: "short" }) : `${String(uur).padStart(2, "0")}:00`;
+      delen.push(`<line x1="${xx}" x2="${xx}" y1="${H - m.b}" y2="${H - m.b + 4}" class="raster-lijn"/>`);
+      delen.push(`<text x="${xx}" y="${H - 7}" class="as as-m">${tekst}</text>`);
+    }
+    return delen.join("");
+  }
+
+  // Tijdlijn van de status van de buitenunit als gekleurde balk.
+  _statusBalk(breedte) {
+    const h = this._historie;
+    const data = h.reeksen[this._extern("status")] || [];
+    if (!data.length) return '<p class="sub">Geen statusgeschiedenis.</p>';
+    const W = Math.max(280, Math.round(breedte));
+    const H = 58;
+    const m = { l: 8, r: 8, t: 4, b: 24 };
+    const t0 = h.van;
+    const t1 = h.tot;
+    const xt = (t) => m.l + ((Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0)) * (W - m.l - m.r);
+    const delen = [];
+    data.forEach((p, i) => {
+      const eind = i + 1 < data.length ? data[i + 1].t : t1;
+      const a = xt(p.t);
+      const b = xt(eind);
+      if (b - a < 0.2) return;
+      const [soort] = soortVan(p.s === "unavailable" || p.s === "unknown" ? null : p.s);
+      delen.push(`<rect x="${a.toFixed(1)}" y="${m.t}" width="${(b - a).toFixed(1)}" height="${H - m.t - m.b}" style="fill:${SOORTEN[soort][1]}" class="${soort === "standby" || soort === "onbekend" ? "status-rust" : ""}"><title>${esc(SOORTEN[soort][0])}</title></rect>`);
+    });
+    delen.push(this._tijdas(W, H, m, t0, t1, xt));
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Status van de warmtepomp door de tijd">${delen.join("")}</svg>`;
+  }
+
+  // Gestapelde staven: kWh per dag voor verwarming, warm water en koelen.
+  _verbruikGrafiek(breedte) {
+    const v = this._verbruik;
+    if (!v) return '<p class="sub">Geen verbruiksstatistieken.</p>';
+    const soorten = [
+      ["energie_verwarming", "var(--wp-warm)"],
+      ["energie_warm_water", "var(--wp-water)"],
+      ["energie_koelen", "var(--wp-koel)"],
+    ];
+    const dagen = new Map();
+    for (const [rol] of soorten) {
+      for (const rij of v.reeksen[this._extern(rol)] || []) {
+        const start = ms(rij.start);
+        const sleutel = new Date(start).toLocaleDateString("en-CA", { timeZone: this._tz });
+        const dag = dagen.get(sleutel) || { start, waarden: {} };
+        dag.waarden[rol] = Math.max(0, getal(rij.change) || 0);
+        dagen.set(sleutel, dag);
+      }
+    }
+    const lijst = [...dagen.values()].sort((a, b) => a.start - b.start);
+    if (!lijst.length) return '<p class="sub">Geen verbruiksstatistieken.</p>';
+    const W = Math.max(280, Math.round(breedte));
+    const H = 170;
+    const m = { l: 8, r: 8, t: 18, b: 22 };
+    const totaal = (dag) => soorten.reduce((som, [rol]) => som + (dag.waarden[rol] || 0), 0);
+    const max = Math.max(1, ...lijst.map(totaal));
+    const kolom = (W - m.l - m.r) / lijst.length;
+    const balk = Math.max(6, kolom * 0.62);
+    const hoogte = (k) => (k / max) * (H - m.t - m.b);
+    const delen = [];
+    lijst.forEach((dag, i) => {
+      const xx = m.l + i * kolom + (kolom - balk) / 2;
+      let basis = H - m.b;
+      for (const [rol, kleur] of soorten) {
+        const hh = hoogte(dag.waarden[rol] || 0);
+        if (hh <= 0) continue;
+        delen.push(`<rect x="${xx}" y="${basis - hh}" width="${balk}" height="${hh}" style="fill:${kleur}"/>`);
+        basis -= hh;
+      }
+      const dagNaam = new Date(dag.start).toLocaleString("nl-NL", { timeZone: this._tz, weekday: "short" }).slice(0, 2);
+      if (W >= 420 || i % 2 === lijst.length % 2 || i === lijst.length - 1) {
+        delen.push(`<text x="${xx + balk / 2}" y="${H - 6}" class="as as-m">${dagNaam}</text>`);
+      }
+      const som = totaal(dag);
+      if (som > 0 && (W >= 520 || i === lijst.length - 1 || i % 2 === (lijst.length - 1) % 2)) {
+        delen.push(`<text x="${xx + balk / 2}" y="${basis - 4}" class="as as-m">${fmt(som, som < 10 ? 1 : 0)}</text>`);
+      }
+    });
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Verbruik per dag in kWh, per soort">${delen.join("")}</svg>`;
+  }
+
+  // -- Instellingen ---------------------------------------------------------
+
+  _instellingen() {
+    const d = this._data;
+    const runs = (d.runs || []).map((run) => {
+      const id = esc(run.id);
+      const bezig = this._bezig.has(run.id) ? "disabled" : "";
+      const dagknoppen = DAGEN.map((naam, dag) => {
+        const aan = run.dagen.includes(dag);
+        return `<button class="${aan ? "actief" : ""}" data-actie="run-dag" data-run="${id}" data-waarde="${dag}" aria-pressed="${aan}" ${bezig}>${naam}</button>`;
+      }).join("");
+      const overNacht = run.einde <= run.start;
+      return `<section class="kaart">
+        <div class="schakelrij">
+          <div><div class="rij-titel">${esc(run.label)} · ${esc(run.start)}–${esc(run.einde)}</div><div class="sub">Legionellarun · ${fmt(run.temperatuur)} °C${overNacht ? " · loopt door tot de volgende dag" : ""}</div></div>
+          <button class="schakelaar ${run.actief ? "aan" : ""}" role="switch" aria-checked="${run.actief}" aria-label="Run ${esc(run.label)} actief" data-actie="run-actief" data-run="${id}" data-waarde="${run.actief ? "aan" : "uit"}" ${bezig}><span></span></button>
+        </div>
+        <div class="formulier ${run.actief ? "" : "gedimd"}">
+          <div class="dagen" role="group" aria-label="Dagen">${dagknoppen}</div>
+          <div class="tijden">
+            <label>Start<input type="time" value="${esc(run.start)}" data-run="${id}" data-veld="start"></label>
+            <label>Einde<input type="time" value="${esc(run.einde)}" data-run="${id}" data-veld="einde"></label>
+          </div>
+          <label>Doeltemperatuur <output id="temp-${id}">${fmt(run.temperatuur)} °C</output>
+            <input type="range" min="55" max="75" step="1" value="${run.temperatuur}" data-run="${id}" data-veld="temperatuur" data-toon="temp-${id}">
+          </label>
+          <button class="knop licht" data-actie="run-verwijderen" data-run="${id}">Run verwijderen</button>
+        </div>
+      </section>`;
+    }).join("");
+
+    const rij = (label, waarde) => (waarde === null || waarde === undefined ? "" : `<dt>${label}</dt><dd>${waarde}</dd>`);
+    const modulatie = { off: "uit", modulating: "modulerend", thermostat: "thermostaat" }[this._rol("kamermodulatie")] ?? this._rol("kamermodulatie");
+    const dienst = d.meldingsdienst ? d.meldingsdienst.replace(/^notify\./, "") : "alleen in Home Assistant";
+
+    return `
+      ${d.lopend ? this._legionellaKaart(true) : ""}
+      <h2 class="tussenkop">Legionella</h2>
+      ${runs || '<section class="kaart"><p class="sub">Nog geen legionellaruns.</p></section>'}
+      <button class="knop" data-actie="run-toevoegen" ${this._bezig.has("run-nieuw") ? "disabled" : ""}>Legionellarun toevoegen</button>
+      <p class="sub uitleg">Tijdens een run zet de integratie de gewenste boilertemperatuur op de doeltemperatuur en na afloop terug op de waarde van daarvoor. Stond de boiler bij de start al op runtemperatuur, dan gaat hij terug naar ${graden(d.normale_temperatuur, 0)}. Meldingen: ${esc(dienst)}.</p>
+      ${!d.lopend && d.laatste ? this._legionellaKaart(false) : ""}
+
+      <h2 class="tussenkop">Warmtepomp</h2>
+      <section class="kaart">
+        <dl class="gegevens">
+          ${rij("Wenstemperatuur binnen", this._rol("binnen_wens") === null ? null : graden(this._rol("binnen_wens"), 0))}
+          ${rij("Kamermodulatie", modulatie === null ? null : esc(modulatie))}
+          ${rij("Stooklijn", this._rol("stooklijn") === null ? null : fmt(this._rol("stooklijn"), 2))}
+          ${rij("Min. aanvoer", this._rol("min_aanvoer") === null ? null : graden(this._rol("min_aanvoer"), 0))}
+          ${rij("Energie-integraal start", this._rol("integraal_start") === null ? null : fmt(this._rol("integraal_start")))}
+          ${rij("Boiler gewenst", this._rol("boiler_doel") === null ? null : graden(this._rol("boiler_doel"), 0))}
+          ${rij("Normale boilertemperatuur", graden(d.normale_temperatuur, 0))}
+        </dl>
+        <div class="knoppen">
+          ${this._hass?.user?.is_admin ? '<button class="knop" data-actie="opties">Opties wijzigen</button>' : ""}
+        </div>
+        <p class="sub">Gekoppelde entiteiten, meldingen en de normale boilertemperatuur zijn te wijzigen in de opties van de integratie.</p>
+      </section>`;
+  }
+}
+
+const CSS = `
+  :host {
+    --wp-warm: #ff9800;
+    --wp-water: #2196f3;
+    --wp-koel: #00bcd4;
+    --wp-net: #7e57c2;
+    --wp-doel: #f57c00;
+    --wp-legionella: #e8543a;
+    --wp-groen: var(--success-color, #2fb46e);
+    --wp-rand: var(--divider-color, rgba(127,127,127,.25));
+    --wp-kaart: var(--card-background-color, var(--ha-card-background, #fff));
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding-left: var(--safe-area-content-inset-left, 0px);
+    padding-right: var(--safe-area-content-inset-right, 0px);
+    box-sizing: border-box;
+    background: var(--primary-background-color);
+    color: var(--primary-text-color);
+    font-family: var(--paper-font-body1_-_font-family, Roboto, system-ui, sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+  * { box-sizing: border-box; }
+  .kop {
+    flex: none;
+    display: flex; align-items: center; gap: 4px;
+    --wp-veilig-boven: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+    height: calc(var(--header-height, 56px) + var(--wp-veilig-boven));
+    padding: var(--wp-veilig-boven) 12px 0;
+    background: var(--app-header-background-color, var(--primary-color));
+    color: var(--app-header-text-color, #fff);
+  }
+  .titel { font-size: 20px; font-weight: 400; margin-left: 4px; }
+  .tabs {
+    flex: none;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+    padding: 8px max(8px, calc((100% - 944px) / 2));
+    background: var(--primary-background-color);
+    border-bottom: 1px solid var(--wp-rand);
+  }
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .tabs button {
+    min-height: 40px; border-radius: 20px; border: 1px solid var(--wp-rand);
+    background: var(--wp-kaart); color: var(--primary-text-color);
+    font: inherit; font-size: 14px; cursor: pointer; padding: 0 6px;
+  }
+  .tabs button.actief { background: var(--wp-groen); border-color: var(--wp-groen); color: #fff; font-weight: 500; }
+  main {
+    max-width: 960px; margin: 0 auto;
+    padding: 12px 12px calc(24px + env(safe-area-inset-bottom));
+    display: grid; gap: 12px;
+  }
+  h2 { font-size: 16px; font-weight: 500; margin: 0 0 8px; }
+  .tussenkop { margin: 12px 4px 0; color: var(--secondary-text-color); font-size: 14px; text-transform: uppercase; letter-spacing: .04em; }
+  .kaart {
+    background: var(--wp-kaart); border-radius: var(--ha-card-border-radius, 12px);
+    border: 1px solid var(--wp-rand); padding: 14px 16px;
+    box-shadow: var(--ha-card-box-shadow, none);
+  }
+  .kaart.waarschuwing { border-color: var(--warning-color, #e6a100); }
+  .legionella-kaart { border-color: var(--wp-legionella); }
+  .label { font-size: 12px; color: var(--secondary-text-color); display: flex; align-items: center; gap: 6px; }
+  .label.boven { margin-top: 10px; }
+  .sub { font-size: 13px; color: var(--secondary-text-color); margin: 4px 0 0; line-height: 1.4; }
+  .sub.midden { text-align: center; display: flex; align-items: center; justify-content: center; gap: 6px; }
+  .uitleg { margin: 0 4px; }
+  .groot { font-size: 28px; font-weight: 500; line-height: 1.15; margin: 2px 0 4px; }
+  .groot small, .middel small { font-size: 15px; font-weight: 400; color: var(--secondary-text-color); margin-left: 2px; }
+  .middel small { font-size: 13px; }
+  .middel { font-size: 18px; font-weight: 500; margin-top: 2px; }
+  .rij { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rij h2 { margin: 0; }
+  .rij-titel { font-size: 15px; font-weight: 500; }
+  .reden { margin: 8px 0 0; font-size: 15px; line-height: 1.4; }
+  .reden:empty { display: none; }
+  .pil {
+    display: inline-block; padding: 4px 14px; border-radius: 16px; font-weight: 500;
+    background: color-mix(in srgb, var(--kleur) 18%, transparent); color: var(--primary-text-color);
+    border: 1px solid var(--kleur);
+  }
+  .chip {
+    display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px;
+    background: color-mix(in srgb, var(--secondary-text-color) 15%, transparent); color: var(--secondary-text-color);
+  }
+  .chip.goed { background: color-mix(in srgb, var(--wp-groen) 18%, transparent); color: var(--wp-groen); }
+  .chip.waarschuwing { background: color-mix(in srgb, var(--warning-color, #e6a100) 20%, transparent); color: var(--warning-color, #b07800); }
+  .chip.legionella { background: color-mix(in srgb, var(--wp-legionella) 18%, transparent); color: var(--wp-legionella); }
+  .stip { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+  .held { display: grid; grid-template-columns: minmax(120px, 160px) 1fr; gap: 16px; align-items: center; }
+  .meter { width: 100%; height: auto; display: block; }
+  .meter-bak { fill: none; stroke: var(--wp-rand); stroke-width: 10; }
+  .meter-vulling { fill: none; stroke: var(--wp-water); stroke-width: 10; stroke-linecap: round; transition: stroke-dasharray .6s; }
+  .meter-doel { fill: none; stroke: var(--wp-doel); stroke-width: 10; stroke-linecap: round; opacity: .45; transition: stroke-dasharray .6s; }
+  .meter-doel.legionella { stroke: var(--wp-legionella); }
+  .meter-doelstreep { stroke: var(--wp-doel); stroke-width: 3; stroke-linecap: round; }
+  .meter-doelstreep.legionella { stroke: var(--wp-legionella); }
+  .meter-getal { text-anchor: middle; font-size: 28px; font-weight: 500; fill: var(--primary-text-color); }
+  .meter-pct { font-size: 13px; }
+  .meter-label { text-anchor: middle; font-size: 11px; fill: var(--secondary-text-color); }
+
+  .raster { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .tegel { background: var(--wp-kaart); border: 1px solid var(--wp-rand); border-radius: var(--ha-card-border-radius, 12px); padding: 12px 14px; }
+
+  .knop, .schakelaar, .segment button, .link, .dagen button { -webkit-tap-highlight-color: transparent; }
+  .knop {
+    min-height: 44px; padding: 0 18px; border-radius: 22px; border: none;
+    background: var(--wp-groen); color: #fff; font: inherit; font-weight: 500; cursor: pointer;
+  }
+  .knop.licht { background: transparent; color: var(--wp-groen); border: 1px solid var(--wp-groen); }
+  .legionella-kaart .knop.licht { color: var(--wp-legionella); border-color: var(--wp-legionella); }
+  .knop:disabled, .schakelaar:disabled { opacity: .5; cursor: default; }
+  .knoppen { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .knoppen:empty { display: none; }
+  .link { background: none; border: none; color: var(--primary-color); font: inherit; text-decoration: underline; cursor: pointer; }
+
+  .schakelrij { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+  .schakelaar {
+    flex: none; width: 52px; height: 32px; border-radius: 16px; border: none; padding: 0;
+    background: var(--wp-rand); position: relative; cursor: pointer; transition: background .2s;
+  }
+  .schakelaar span {
+    position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .2s;
+  }
+  .schakelaar.aan { background: var(--wp-groen); }
+  .schakelaar.aan span { transform: translateX(20px); }
+
+  .grafiek { width: 100%; overflow: hidden; }
+  .grafiek svg { display: block; }
+  .raster-lijn { stroke: var(--wp-rand); stroke-width: 1; }
+  .as { font-size: 11px; fill: var(--secondary-text-color); }
+  .as-l { text-anchor: end; }
+  .as-m { text-anchor: middle; }
+  .lijn { fill: none; stroke-width: 2.25; stroke-linejoin: round; }
+  .lijn.streep { stroke-width: 1.75; stroke-dasharray: 5 4; }
+  .vlak { opacity: .15; stroke: none; }
+  .status-rust { opacity: .25; }
+  .legenda { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; font-size: 12px; color: var(--secondary-text-color); }
+  .legenda i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -2px; }
+  .legenda i.lijn { height: 0; border-radius: 0; border-top: 2px solid; background: none; vertical-align: 3px; }
+  .legenda i.lijn.streep { border-top-style: dashed; }
+
+  .formulier { display: grid; gap: 12px; margin-top: 12px; }
+  .formulier.gedimd { opacity: .55; }
+  label { display: grid; gap: 6px; font-size: 13px; color: var(--secondary-text-color); }
+  .tijden { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  input[type="time"] {
+    padding: 0 12px; border-radius: 8px; border: 1px solid var(--wp-rand);
+    background: var(--primary-background-color); color: var(--primary-text-color); font: inherit; font-size: 16px;
+    width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; display: block;
+    /* Mobiele browsers geven tijdvelden een eigen breedte en zetten de waarde
+       bovenaan: vaste hoogte + regelhoogte centreert, links uitlijnen. */
+    -webkit-appearance: none; appearance: none; text-align: left;
+    height: 44px; line-height: 42px;
+  }
+  input[type="time"]::-webkit-date-and-time-value { text-align: left; margin: 0; line-height: 42px; }
+  input[type="time"]::-webkit-datetime-edit { padding: 0; line-height: 42px; }
+  input[type="range"] { width: 100%; min-height: 32px; accent-color: var(--wp-legionella); }
+  output { color: var(--primary-text-color); font-weight: 500; }
+  .segment { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--wp-rand); border-radius: 22px; overflow: hidden; }
+  .segment.vier { grid-template-columns: repeat(4, 1fr); background: var(--wp-kaart); }
+  .segment button { min-height: 40px; border: none; background: transparent; color: var(--primary-text-color); font: inherit; font-size: 14px; cursor: pointer; padding: 0 4px; }
+  .segment button.actief { background: var(--wp-groen); color: #fff; }
+  .dagen { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+  .dagen button {
+    min-height: 40px; padding: 0; border-radius: 20px; border: 1px solid var(--wp-rand);
+    background: transparent; color: var(--primary-text-color); font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .dagen button.actief { background: var(--wp-groen); border-color: var(--wp-groen); color: #fff; }
+  .dagen button:disabled { opacity: .5; }
+
+  .gegevens { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; font-size: 14px; }
+  .gegevens dt { color: var(--secondary-text-color); }
+  .gegevens dd { margin: 0; text-align: right; }
+
+  @media (min-width: 700px) {
+    main { padding: 8px 24px 32px; gap: 16px; }
+    .held { grid-template-columns: 200px 1fr; }
+  }
+  @media (max-width: 380px) {
+    .tabs button, .segment button { font-size: 13px; }
+    .groot { font-size: 24px; }
+  }
+`;
+
+customElements.define("warmtepomp-panel", WarmtepompPanel);

@@ -1,0 +1,112 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Warmtepomp is al ingesteld."
+    },
+    "error": {
+      "entiteit_onbekend": "Deze entiteit bestaat niet in Home Assistant."
+    },
+    "step": {
+      "user": {
+        "title": "Warmtepomp instellen",
+        "description": "Kies de entiteiten van de warmtepomp. Alleen de boiler is verplicht; de rest toont het paneel.",
+        "data": {
+          "boiler_doel": "Boiler: gewenste temperatuur (number)",
+          "boiler": "Boiler: temperatuur (sensor)",
+          "status": "Warmtepomp: status (sensor)",
+          "binnen": "Binnentemperatuur (sensor)",
+          "binnen_wens": "Wenstemperatuur binnen (number)",
+          "buiten": "Buitentemperatuur (sensor)",
+          "buiten_gem": "Buitentemperatuur, gemiddelde 24 uur",
+          "aanvoer": "Aanvoertemperatuur (sensor)",
+          "aanvoer_wens": "Gewenste aanvoertemperatuur (sensor)",
+          "retour": "Retourtemperatuur (sensor)",
+          "delta_t": "Delta T (sensor)",
+          "vermogen": "Opgenomen vermogen (sensor, W)",
+          "opbrengst": "Warmteopbrengst (sensor, kW)",
+          "compressor": "Toerental compressor (sensor)",
+          "integraal": "Energie-integraal (sensor)",
+          "integraal_start": "Energie-integraal start verwarmen (number)",
+          "druk": "Systeemdruk (sensor)",
+          "doorstroming": "Doorstroming (sensor)",
+          "cop_verwarming": "COP verwarming (sensor)",
+          "cop_warm_water": "COP warm water (sensor)",
+          "energie_verwarming": "Energie verwarming (sensor, kWh)",
+          "energie_warm_water": "Energie warm water (sensor, kWh)",
+          "energie_koelen": "Energie koelen (sensor, kWh)",
+          "luchtvochtigheid": "Luchtvochtigheid binnen (sensor)",
+          "dauwpunt": "Dauwpunt (sensor)",
+          "stooklijn": "Stooklijn",
+          "min_aanvoer": "Minimale aanvoertemperatuur",
+          "kamermodulatie": "Kamermodulatie (select)",
+          "stroomprijs": "Stroomprijs (sensor)"
+        }
+      }
+    }
+  },
+  "options": {
+    "error": {
+      "entiteit_onbekend": "Deze entiteit bestaat niet in Home Assistant."
+    },
+    "step": {
+      "init": {
+        "title": "Opties Warmtepomp",
+        "data": {
+          "melding_dienst": "Pushmeldingen naar",
+          "normale_temperatuur": "Normale boilertemperatuur",
+          "boiler_doel": "Boiler: gewenste temperatuur (number)",
+          "boiler": "Boiler: temperatuur (sensor)",
+          "status": "Warmtepomp: status (sensor)",
+          "binnen": "Binnentemperatuur (sensor)",
+          "binnen_wens": "Wenstemperatuur binnen (number)",
+          "buiten": "Buitentemperatuur (sensor)",
+          "buiten_gem": "Buitentemperatuur, gemiddelde 24 uur",
+          "aanvoer": "Aanvoertemperatuur (sensor)",
+          "aanvoer_wens": "Gewenste aanvoertemperatuur (sensor)",
+          "retour": "Retourtemperatuur (sensor)",
+          "delta_t": "Delta T (sensor)",
+          "vermogen": "Opgenomen vermogen (sensor, W)",
+          "opbrengst": "Warmteopbrengst (sensor, kW)",
+          "compressor": "Toerental compressor (sensor)",
+          "integraal": "Energie-integraal (sensor)",
+          "integraal_start": "Energie-integraal start verwarmen (number)",
+          "druk": "Systeemdruk (sensor)",
+          "doorstroming": "Doorstroming (sensor)",
+          "cop_verwarming": "COP verwarming (sensor)",
+          "cop_warm_water": "COP warm water (sensor)",
+          "energie_verwarming": "Energie verwarming (sensor, kWh)",
+          "energie_warm_water": "Energie warm water (sensor, kWh)",
+          "energie_koelen": "Energie koelen (sensor, kWh)",
+          "luchtvochtigheid": "Luchtvochtigheid binnen (sensor)",
+          "dauwpunt": "Dauwpunt (sensor)",
+          "stooklijn": "Stooklijn",
+          "min_aanvoer": "Minimale aanvoertemperatuur",
+          "kamermodulatie": "Kamermodulatie (select)",
+          "stroomprijs": "Stroomprijs (sensor)"
+        },
+        "data_description": {
+          "normale_temperatuur": "Na een legionellarun terug naar deze temperatuur als de boiler bij de start al op runtemperatuur stond."
+        }
+      }
+    }
+  },
+  "selector": {
+    "melding_dienst": {
+      "options": {
+        "uit": "Geen pushmelding (alleen in Home Assistant)"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "volgende_legionellarun": {
+        "name": "Volgende legionellarun"
+      }
+    },
+    "binary_sensor": {
+      "legionellarun": {
+        "name": "Legionellarun"
+      }
+    }
+  }
+}
