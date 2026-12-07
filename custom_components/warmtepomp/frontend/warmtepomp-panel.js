@@ -410,6 +410,30 @@ class WarmtepompPanel extends HTMLElement {
     } catch (err) {
       if (!verbindingWeg(err)) this._historieFout = foutTekst(err);
     }
+    await this._laadGraaddag(begin);
+  }
+
+  // kWh per graaddag: daggemiddelde uit de langetermijnstatistieken.
+  async _laadGraaddag(begin) {
+    const id = this._extern("graaddag");
+    if (!id) {
+      this._graaddag = null;
+      return;
+    }
+    try {
+      const ruw = await this._hass.callWS({
+        type: "recorder/statistics_during_period",
+        start_time: begin.toISOString(),
+        statistic_ids: [id],
+        period: "day",
+        types: ["mean"],
+      });
+      this._graaddag = (ruw?.[id] || [])
+        .map((rij) => ({ start: ms(rij.start), v: getal(rij.mean) }))
+        .filter((p) => Number.isFinite(p.start) && p.v !== null);
+    } catch (err) {
+      if (!verbindingWeg(err)) this._historieFout = foutTekst(err);
+    }
   }
 
   _achtergrondRender() {
@@ -923,7 +947,49 @@ class WarmtepompPanel extends HTMLElement {
           <span><i style="background:var(--wp-water)"></i>warm water</span>
           <span><i style="background:var(--wp-koel)"></i>koelen</span>
         </div>
-      </section>`;
+      </section>${this._extern("graaddag") ? `
+
+      <section class="kaart">
+        <h2>Verwarming kWh per graaddag</h2>
+        <div class="grafiek">${this._graaddagGrafiek(B)}</div>
+        <p class="sub">Daggemiddelde. Alleen op dagen met een 24-uursgemiddelde buiten onder 14 °C.</p>
+      </section>` : ""}`;
+  }
+
+  // Staven: gemiddelde kWh per graaddag per dag (14 dagen).
+  _graaddagGrafiek(breedte) {
+    const lijst = this._graaddag || [];
+    if (!lijst.length) return '<p class="sub">Nog geen graaddagwaarden.</p>';
+    const W = Math.max(280, Math.round(breedte));
+    const H = 170;
+    const m = { l: 8, r: 8, t: 18, b: 22 };
+    const max = Math.max(0.5, ...lijst.map((p) => p.v));
+    // Vaste kolommen voor 14 dagen, zodat lege dagen zichtbaar blijven.
+    const begin = this._verbruik?.begin ?? lijst[0].start;
+    const dagen = 14;
+    const kolom = (W - m.l - m.r) / dagen;
+    const balk = Math.max(6, kolom * 0.62);
+    const sleutel = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: this._tz });
+    const perDag = new Map(lijst.map((p) => [sleutel(p.start), p.v]));
+    const delen = [];
+    for (let i = 0; i < dagen; i++) {
+      const dag = new Date(begin);
+      dag.setDate(dag.getDate() + i);
+      const xx = m.l + i * kolom + (kolom - balk) / 2;
+      const v = perDag.get(sleutel(dag.getTime()));
+      const dagNaam = dag.toLocaleString("nl-NL", { timeZone: this._tz, weekday: "short" }).slice(0, 2);
+      if (W >= 420 || i % 2 === dagen % 2 || i === dagen - 1) {
+        delen.push(`<text x="${xx + balk / 2}" y="${H - 6}" class="as as-m">${dagNaam}</text>`);
+      }
+      if (v === undefined) continue;
+      const hh = Math.max(1, (v / max) * (H - m.t - m.b));
+      const yy = H - m.b - hh;
+      delen.push(`<rect x="${xx}" y="${yy}" width="${balk}" height="${hh}" style="fill:var(--wp-warm)"><title>${fmt(v, 2)} kWh per graaddag</title></rect>`);
+      if (W >= 520 || i === dagen - 1 || i % 2 === (dagen - 1) % 2) {
+        delen.push(`<text x="${xx + balk / 2}" y="${yy - 4}" class="as as-m">${fmt(v, 2)}</text>`);
+      }
+    }
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Verwarming in kWh per graaddag, per dag">${delen.join("")}</svg>`;
   }
 
   // Lijngrafiek met tijdas over het gekozen bereik; reeksen op as l of r.

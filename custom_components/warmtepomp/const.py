@@ -32,6 +32,7 @@ CONF_COP_WARM_WATER = "cop_warm_water"
 CONF_ENERGIE_VERWARMING = "energie_verwarming"
 CONF_ENERGIE_WARM_WATER = "energie_warm_water"
 CONF_ENERGIE_KOELEN = "energie_koelen"
+CONF_GRAADDAG = "graaddag"
 CONF_LUCHTVOCHTIGHEID = "luchtvochtigheid"
 CONF_DAUWPUNT = "dauwpunt"
 CONF_STOOKLIJN = "stooklijn"
@@ -64,6 +65,7 @@ ENTITEIT_VELDEN: list[tuple[str, list[str], bool]] = [
     (CONF_ENERGIE_VERWARMING, ["sensor"], False),
     (CONF_ENERGIE_WARM_WATER, ["sensor"], False),
     (CONF_ENERGIE_KOELEN, ["sensor"], False),
+    (CONF_GRAADDAG, ["sensor"], False),
     (CONF_LUCHTVOCHTIGHEID, ["sensor"], False),
     (CONF_DAUWPUNT, ["sensor"], False),
     (CONF_STOOKLIJN, ["sensor", "number"], False),
@@ -97,6 +99,7 @@ STANDAARD_ENTITEITEN: dict[str, str] = {
     CONF_ENERGIE_VERWARMING: "sensor.warmtepomp_energie_verwarming",
     CONF_ENERGIE_WARM_WATER: "sensor.warmtepomp_energie_warm_water",
     CONF_ENERGIE_KOELEN: "sensor.warmtepomp_energie_koelen",
+    CONF_GRAADDAG: "sensor.verwarming_kwh_per_graaddag",
     CONF_LUCHTVOCHTIGHEID: "sensor.ebusd_ctlv_z1roomhumidity",
     CONF_DAUWPUNT: "sensor.thermal_comfort_dew_point",
     CONF_STOOKLIJN: "sensor.ebusd_ctlv_ebusd_ctlv_hc1heatcurve",
