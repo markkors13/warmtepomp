@@ -40,9 +40,9 @@ const SOORTEN = {
   verwarmen: ["Verwarmen", "var(--wp-warm)"],
   warm_water: ["Warm water", "var(--wp-water)"],
   koelen: ["Koelen", "var(--wp-koel)"],
-  ontdooien: ["Ontdooien", "var(--wp-koel)"],
+  ontdooien: ["Ontdooien", "var(--wp-ontdooi)"],
   standby: ["Stand-by", "var(--secondary-text-color)"],
-  vorst: ["Vorstbeveiliging", "var(--wp-koel)"],
+  vorst: ["Vorstbeveiliging", "var(--wp-vorst)"],
   melding: ["Melding", "var(--warning-color, #e6a100)"],
   onbekend: ["Onbekend", "var(--secondary-text-color)"],
 };
@@ -935,7 +935,7 @@ class WarmtepompPanel extends HTMLElement {
         <h2>Status</h2>
         <div class="grafiek">${this._statusBalk(B)}</div>
         <div class="legenda">
-          ${["verwarmen", "warm_water", "koelen", "standby"].map((s) => `<span><i style="background:${SOORTEN[s][1]}"></i>${SOORTEN[s][0].toLowerCase()}</span>`).join("")}
+          ${this._statusSoorten().map((s) => `<span><i style="background:${SOORTEN[s][1]}"></i>${SOORTEN[s][0].toLowerCase()}</span>`).join("")}
         </div>
       </section>
 
@@ -1080,6 +1080,15 @@ class WarmtepompPanel extends HTMLElement {
       delen.push(`<text x="${xx}" y="${H - 7}" class="as as-m">${tekst}</text>`);
     }
     return delen.join("");
+  }
+
+  // Soorten die in de statusbalk voorkomen, in vaste volgorde, voor de legenda.
+  _statusSoorten() {
+    const data = this._historie?.reeksen?.[this._extern("status")] || [];
+    const gezien = new Set(data.map((p) => soortVan(p.s === "unavailable" || p.s === "unknown" ? null : p.s)[0]));
+    const volgorde = ["verwarmen", "warm_water", "koelen", "ontdooien", "vorst", "melding", "standby"];
+    const lijst = volgorde.filter((s) => gezien.has(s));
+    return lijst.length ? lijst : ["verwarmen", "warm_water", "standby"];
   }
 
   // Tijdlijn van de status van de buitenunit als gekleurde balk.
@@ -1286,6 +1295,8 @@ const CSS = `
     --wp-warm: #ff9800;
     --wp-water: #2196f3;
     --wp-koel: #00bcd4;
+    --wp-ontdooi: #ab47bc;
+    --wp-vorst: #3f51b5;
     --wp-net: #7e57c2;
     --wp-doel: #f57c00;
     --wp-legionella: #e8543a;
