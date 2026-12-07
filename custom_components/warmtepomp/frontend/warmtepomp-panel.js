@@ -265,10 +265,11 @@ class WarmtepompPanel extends HTMLElement {
     root.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") this._tijdBevestigen(ev.target);
     });
-    root.addEventListener("pointermove", (ev) => this._statusTip(ev));
-    root.addEventListener("pointerdown", (ev) => this._statusTip(ev));
+    root.addEventListener("pointermove", (ev) => this._tip(ev));
+    root.addEventListener("pointerdown", (ev) => this._tip(ev));
     root.addEventListener("pointerout", (ev) => {
-      if (ev.target.closest?.(".statusbalk") && !ev.relatedTarget?.closest?.(".statusbalk")) this._statusTip(null);
+      const vak = ev.target.closest?.(".tipvak");
+      if (vak && ev.relatedTarget?.closest?.(".tipvak") !== vak) this._tip(null);
     });
     this._resize?.observe(this._main);
     this._sleutel = this._stateSleutel();
@@ -903,9 +904,9 @@ class WarmtepompPanel extends HTMLElement {
       <section class="kaart">
         <h2>Temperatuur binnen en buiten</h2>
         <div class="grafiek">${this._lijnGrafiek(B, [
-          { data: reeks("binnen"), kleur: "var(--wp-warm)", as: "l" },
-          { data: reeks("buiten"), kleur: "var(--wp-koel)", as: "r", vlak: true },
-        ], { eenheidL: "°", eenheidR: "°", label: "Binnen- en buitentemperatuur" })}</div>
+          { data: reeks("binnen"), kleur: "var(--wp-warm)", as: "l", naam: "binnen" },
+          { data: reeks("buiten"), kleur: "var(--wp-koel)", as: "r", vlak: true, naam: "buiten" },
+        ], { eenheidL: "°", eenheidR: "°", label: "Binnen- en buitentemperatuur", tip: "temperatuur" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-warm)"></i>binnen (links)</span>
           <span><i style="background:var(--wp-koel)"></i>buiten (rechts)</span>
@@ -915,9 +916,9 @@ class WarmtepompPanel extends HTMLElement {
       <section class="kaart">
         <h2>Boiler</h2>
         <div class="grafiek">${this._lijnGrafiek(B, [
-          { data: reeks("boiler_doel"), kleur: "var(--wp-doel)", as: "l", trap: true, streep: true },
-          { data: reeks("boiler"), kleur: "var(--wp-water)", as: "l", vlak: true },
-        ], { eenheidL: "°", minL: 30, maxL: 70, label: "Boilertemperatuur en gewenste temperatuur" })}</div>
+          { data: reeks("boiler_doel"), kleur: "var(--wp-doel)", as: "l", trap: true, streep: true, naam: "gewenst" },
+          { data: reeks("boiler"), kleur: "var(--wp-water)", as: "l", vlak: true, naam: "boiler" },
+        ], { eenheidL: "°", minL: 30, maxL: 70, label: "Boilertemperatuur en gewenste temperatuur", tip: "boiler" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-water)"></i>boiler</span>
           <span><i class="lijn streep" style="border-color:var(--wp-doel)"></i>gewenst</span>
@@ -927,10 +928,10 @@ class WarmtepompPanel extends HTMLElement {
       <section class="kaart">
         <h2>Aanvoer en retour</h2>
         <div class="grafiek">${this._lijnGrafiek(B, [
-          { data: reeks("aanvoer_wens").filter((p) => p.v > 0), kleur: "var(--secondary-text-color)", as: "l", trap: true, streep: true },
-          { data: reeks("retour"), kleur: "var(--wp-water)", as: "l" },
-          { data: reeks("aanvoer"), kleur: "var(--wp-warm)", as: "l" },
-        ], { eenheidL: "°", label: "Aanvoer-, retour- en gewenste aanvoertemperatuur" })}</div>
+          { data: reeks("aanvoer_wens").filter((p) => p.v > 0), kleur: "var(--secondary-text-color)", as: "l", trap: true, streep: true, naam: "wens" },
+          { data: reeks("retour"), kleur: "var(--wp-water)", as: "l", naam: "retour" },
+          { data: reeks("aanvoer"), kleur: "var(--wp-warm)", as: "l", naam: "aanvoer" },
+        ], { eenheidL: "°", label: "Aanvoer-, retour- en gewenste aanvoertemperatuur", tip: "aanvoer" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-warm)"></i>aanvoer</span>
           <span><i style="background:var(--wp-water)"></i>retour</span>
@@ -941,9 +942,9 @@ class WarmtepompPanel extends HTMLElement {
       <section class="kaart">
         <h2>Vermogen</h2>
         <div class="grafiek">${this._lijnGrafiek(B, [
-          { data: reeks("vermogen", vermogenSchaal), kleur: "var(--wp-net)", as: "l", trap: true, vlak: true },
-          { data: reeks("opbrengst", opbrengstSchaal), kleur: "var(--wp-warm)", as: "l", trap: true },
-        ], { eenheidL: " kW", minL: 0, label: "Opgenomen vermogen en warmteopbrengst" })}</div>
+          { data: reeks("vermogen", vermogenSchaal), kleur: "var(--wp-net)", as: "l", trap: true, vlak: true, naam: "opgenomen", dec: 2 },
+          { data: reeks("opbrengst", opbrengstSchaal), kleur: "var(--wp-warm)", as: "l", trap: true, naam: "warmte", dec: 2 },
+        ], { eenheidL: " kW", minL: 0, label: "Opgenomen vermogen en warmteopbrengst", tip: "vermogen" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-net)"></i>opgenomen</span>
           <span><i style="background:var(--wp-warm)"></i>warmte</span>
@@ -1003,12 +1004,24 @@ class WarmtepompPanel extends HTMLElement {
       if (v === undefined) continue;
       const hh = Math.max(1, (v / max) * (H - m.t - m.b));
       const yy = H - m.b - hh;
-      delen.push(`<rect x="${xx}" y="${yy}" width="${balk}" height="${hh}" style="fill:var(--wp-warm)"><title>${fmt(v, 2)} kWh per graaddag</title></rect>`);
+      delen.push(`<rect x="${xx}" y="${yy}" width="${balk}" height="${hh}" style="fill:var(--wp-warm)"/>`);
       if (W >= 520 || i === dagen - 1 || i % 2 === (dagen - 1) % 2) {
         delen.push(`<text x="${xx + balk / 2}" y="${yy - 4}" class="as as-m">${fmt(v, 2)}</text>`);
       }
     }
-    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Verwarming in kWh per graaddag, per dag">${delen.join("")}</svg>`;
+    const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Verwarming in kWh per graaddag, per dag">${delen.join("")}</svg>`;
+    return this._tipVak("graaddag", W, svg, (x) => {
+      const i = Math.floor((x - m.l) / kolom);
+      if (i < 0 || i >= dagen) return null;
+      const dag = new Date(begin);
+      dag.setDate(dag.getDate() + i);
+      const v = perDag.get(sleutel(dag.getTime()));
+      return {
+        html: `<div class="kopregel">${esc(this._tijd(dag.getTime(), { weekday: "short", day: "numeric", month: "short" }))}</div>
+          ${v === undefined ? '<div class="bron">geen waarde (te warm of geen gegevens)</div>' : `<div class="waarde"><i style="background:var(--wp-warm)"></i>verwarming<b>${fmt(v, 2)} kWh per graaddag</b></div>`}`,
+        boven: m.t,
+      };
+    });
   }
 
   // Lijngrafiek met tijdas over het gekozen bereik; reeksen op as l of r.
@@ -1077,7 +1090,88 @@ class WarmtepompPanel extends HTMLElement {
       delen.push(`<path d="${pad}" class="lijn ${r.streep ? "streep" : ""}" style="stroke:${r.kleur}"/>`);
     }
     delen.push(this._tijdas(W, H, m, t0, t1, xt));
-    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opties.label || "Grafiek")}">${delen.join("")}</svg>`;
+    const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opties.label || "Grafiek")}">${delen.join("")}</svg>`;
+    if (!opties.tip) return svg;
+    // Tooltip: tijdstip onder de muis en per reeks de waarde op dat moment.
+    return this._tipVak(opties.tip, W, svg, (x) => {
+      if (x < m.l || x > W - m.r) return null;
+      const t = t0 + ((x - m.l) / (W - m.l - m.r)) * (t1 - t0);
+      const regels = [];
+      const punten = [];
+      for (const r of reeksen) {
+        if (!r.data.length || !assen[r.as]) continue;
+        let p = null;
+        for (const q of r.data) {
+          if (q.t > t) break;
+          p = q;
+        }
+        if (!p) continue;
+        const eenheid = opties[`eenheid${r.as.toUpperCase()}`] ?? "";
+        const yy = y(r.as, p.v);
+        regels.push({ yy, html: `<div class="waarde"><i style="background:${r.kleur}"></i>${esc(r.naam || "")}<b>${fmt(p.v, r.dec ?? 1)}${eenheid}</b></div>` });
+        punten.push({ y: yy, kleur: r.kleur });
+      }
+      if (!regels.length) return null;
+      // Zelfde volgorde als de lijnen in de grafiek: bovenste eerst.
+      regels.sort((a, b) => a.yy - b.yy);
+      return {
+        html: `<div class="kopregel">${esc(this._tijd(t, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</div>${regels.map((g) => g.html).join("")}`,
+        lijn: { x, boven: m.t, onder: H - m.b },
+        punten,
+        boven: m.t,
+      };
+    });
+  }
+
+  // Grafiek met tooltip: `vind(x)` geeft voor een x in svg-eenheden
+  // { html, boven, lijn?, punten? } terug, of null voor geen tooltip.
+  _tipVak(sleutel, W, svg, vind) {
+    (this._tips ??= new Map()).set(sleutel, vind);
+    return `<div class="tipvak" data-tip="${sleutel}" data-w="${W}">${svg}</div>`;
+  }
+
+  _tip(ev) {
+    const vak = ev?.target?.closest?.(".tipvak");
+    for (const oud of this.shadowRoot.querySelectorAll(".tip, .tip-lijn, .tip-punt")) {
+      if (!vak || oud.parentNode !== vak) oud.remove();
+    }
+    if (!vak) return;
+    const vind = this._tips?.get(vak.dataset.tip);
+    const svg = vak.querySelector("svg");
+    if (!vind || !svg) return;
+    const rect = svg.getBoundingClientRect();
+    const schaal = rect.width / Number(vak.dataset.w);
+    const uit = vind((ev.clientX - rect.left) / schaal);
+    const wissen = () => vak.querySelectorAll(".tip, .tip-lijn, .tip-punt").forEach((e) => e.remove());
+    if (!uit) {
+      wissen();
+      return;
+    }
+    let tip = vak.querySelector(".tip");
+    if (!tip) {
+      tip = document.createElement("div");
+      tip.className = "tip";
+      vak.appendChild(tip);
+    }
+    tip.innerHTML = uit.html;
+    vak.querySelectorAll(".tip-lijn, .tip-punt").forEach((e) => e.remove());
+    if (uit.lijn) {
+      const lijn = document.createElement("div");
+      lijn.className = "tip-lijn";
+      lijn.style.cssText = `left:${uit.lijn.x * schaal}px;top:${uit.lijn.boven * schaal}px;height:${(uit.lijn.onder - uit.lijn.boven) * schaal}px`;
+      vak.appendChild(lijn);
+    }
+    for (const p of uit.punten || []) {
+      const punt = document.createElement("div");
+      punt.className = "tip-punt";
+      punt.style.cssText = `left:${uit.lijn.x * schaal}px;top:${p.y * schaal}px;background:${p.kleur}`;
+      vak.appendChild(punt);
+    }
+    // Naast de muis, binnen de breedte van de grafiek.
+    const px = ev.clientX - vak.getBoundingClientRect().left;
+    const breed = tip.offsetWidth;
+    tip.style.left = `${px + 14 + breed > vak.clientWidth ? Math.max(0, px - 14 - breed) : px + 14}px`;
+    tip.style.top = `${(uit.boven ?? 0) * schaal}px`;
   }
 
   _tijdas(W, H, m, t0, t1, xt) {
@@ -1142,7 +1236,7 @@ class WarmtepompPanel extends HTMLElement {
       if (vorigeStatus && vorigeStatus.status === status) vorigeStatus.eind = eind;
       else statussen.push({ status, soort, begin: p.t, eind });
     });
-    this._statusDelen = statussen.filter((s) => s.eind > t0);
+    const delenTip = statussen.filter((s) => s.eind > t0);
     const delen = [];
     for (const s of stukken) {
       // Op hele pixels, zodat aangrenzende stukken zonder naad aansluiten.
@@ -1152,53 +1246,29 @@ class WarmtepompPanel extends HTMLElement {
       delen.push(`<rect x="${a}" y="${m.t}" width="${b - a}" height="${H - m.t - m.b}" style="fill:${SOORTEN[s.soort][1]}" shape-rendering="crispEdges"/>`);
     }
     delen.push(this._tijdas(W, H, m, t0, t1, xt));
-    return `<div class="statusbalk" data-t0="${t0}" data-t1="${t1}" data-l="${m.l}" data-r="${m.r}" data-w="${W}"><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Status van de warmtepomp door de tijd">${delen.join("")}</svg></div>`;
-  }
-
-  // Tooltip bij de statusbalk: status, begin, einde en duur onder de muis.
-  _statusTip(ev) {
-    const oud = this.shadowRoot.querySelector(".status-tip");
-    const balk = ev?.target?.closest?.(".statusbalk");
-    if (!balk || !this._statusDelen?.length) {
-      if (ev === null || (ev && ev.type === "pointerdown")) oud?.remove();
-      return;
-    }
-    const svg = balk.querySelector("svg");
-    const vak = svg.getBoundingClientRect();
-    const schaal = vak.width / Number(balk.dataset.w);
-    const x = (ev.clientX - vak.left) / schaal;
-    const l = Number(balk.dataset.l);
-    const r = Number(balk.dataset.r);
-    const t0 = Number(balk.dataset.t0);
-    const t1 = Number(balk.dataset.t1);
-    const t = t0 + ((x - l) / (Number(balk.dataset.w) - l - r)) * (t1 - t0);
-    const deel = this._statusDelen.find((d) => d.begin <= t && t < d.eind);
-    if (!deel || x < l || x > Number(balk.dataset.w) - r) {
-      oud?.remove();
-      return;
-    }
-    const [hoofd, detail] = soortVan(deel.status);
-    const omschrijving = deel.status === null
-      ? "Onbekend"
-      : hoofd === "melding" ? detail : SOORTEN[hoofd][0] + (detail ? `: ${detail}` : "");
-    const moment = (ms) => this._tijd(ms, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-    const begin = Math.max(deel.begin, t0);
-    const nu = deel.eind >= t1;
-    const minuten = Math.round((deel.eind - begin) / 60000);
-    const duur = minuten < 60 ? `${minuten} min` : `${Math.floor(minuten / 60)} u ${String(minuten % 60).padStart(2, "0")} min`;
-    const tip = oud || document.createElement("div");
-    tip.className = "status-tip";
-    tip.innerHTML = `<div class="kopregel"><i style="background:${SOORTEN[deel.soort][1]}"></i>${esc(omschrijving)}</div>
-      ${deel.status && deel.status !== omschrijving ? `<div class="bron">${esc(deel.status)}</div>` : ""}
-      <div>${esc(moment(begin))} – ${nu ? "nu" : esc(moment(deel.eind))}</div>
-      <div>Duur: ${duur}${deel.begin < t0 ? " (of langer)" : ""}</div>`;
-    if (!oud) balk.appendChild(tip);
-    else if (tip.parentNode !== balk) balk.appendChild(tip);
-    // Naast de muis, binnen de breedte van de balk.
-    const px = ev.clientX - balk.getBoundingClientRect().left;
-    const breed = tip.offsetWidth;
-    const links = px + 12 + breed > balk.clientWidth ? Math.max(0, px - 12 - breed) : px + 12;
-    tip.style.left = `${links}px`;
+    const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Status van de warmtepomp door de tijd">${delen.join("")}</svg>`;
+    // Tooltip: status, begin, einde en duur onder de muis.
+    return this._tipVak("status", W, svg, (x) => {
+      if (x < m.l || x > W - m.r) return null;
+      const t = t0 + ((x - m.l) / (W - m.l - m.r)) * (t1 - t0);
+      const deel = delenTip.find((d) => d.begin <= t && t < d.eind);
+      if (!deel) return null;
+      const [hoofd, detail] = soortVan(deel.status);
+      const omschrijving = deel.status === null
+        ? "Onbekend"
+        : hoofd === "melding" ? detail : SOORTEN[hoofd][0] + (detail ? `: ${detail}` : "");
+      const moment = (ms) => this._tijd(ms, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+      const begin = Math.max(deel.begin, t0);
+      const minuten = Math.round((deel.eind - begin) / 60000);
+      const duur = minuten < 60 ? `${minuten} min` : `${Math.floor(minuten / 60)} u ${String(minuten % 60).padStart(2, "0")} min`;
+      return {
+        html: `<div class="kopregel"><i style="background:${SOORTEN[deel.soort][1]}"></i>${esc(omschrijving)}</div>
+          ${deel.status && deel.status !== omschrijving ? `<div class="bron">${esc(deel.status)}</div>` : ""}
+          <div>${esc(moment(begin))} – ${deel.eind >= t1 ? "nu" : esc(moment(deel.eind))}</div>
+          <div>Duur: ${duur}${deel.begin < t0 ? " (of langer)" : ""}</div>`,
+        boven: H - m.b + 6,
+      };
+    });
   }
 
   // Gestapelde staven: kWh per dag voor verwarming, warm water en koelen.
@@ -1249,7 +1319,21 @@ class WarmtepompPanel extends HTMLElement {
         delen.push(`<text x="${xx + balk / 2}" y="${basis - 4}" class="as as-m">${fmt(som, som < 10 ? 1 : 0)}</text>`);
       }
     });
-    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Verbruik per dag in kWh, per soort">${delen.join("")}</svg>`;
+    const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Verbruik per dag in kWh, per soort">${delen.join("")}</svg>`;
+    const namen = { energie_verwarming: "verwarming", energie_warm_water: "warm water", energie_koelen: "koelen" };
+    return this._tipVak("verbruik", W, svg, (x) => {
+      const i = Math.floor((x - m.l) / kolom);
+      const dag = lijst[i];
+      if (!dag) return null;
+      const regels = soorten
+        .filter(([rol]) => dag.waarden[rol] > 0)
+        .map(([rol, kleur]) => `<div class="waarde"><i style="background:${kleur}"></i>${namen[rol]}<b>${fmt(dag.waarden[rol], 1)} kWh</b></div>`);
+      return {
+        html: `<div class="kopregel">${esc(this._tijd(dag.start, { weekday: "short", day: "numeric", month: "short" }))}</div>
+          ${regels.join("")}<div class="waarde totaal">totaal<b>${fmt(totaal(dag), 1)} kWh</b></div>`,
+        boven: m.t,
+      };
+    });
   }
 
   // -- meldingen --------------------------------------------------------------
@@ -1534,17 +1618,22 @@ const CSS = `
   .schakelaar.aan span { transform: translateX(20px); }
 
   .grafiek { width: 100%; overflow: hidden; }
-  .grafiek:has(.statusbalk) { overflow: visible; }
-  .statusbalk { position: relative; overflow-x: clip; overflow-y: visible; }
-  .status-tip {
-    position: absolute; top: 34px; z-index: 2; pointer-events: none; white-space: nowrap;
+  .grafiek:has(.tipvak) { overflow: visible; }
+  .tipvak { position: relative; overflow-x: clip; overflow-y: visible; touch-action: pan-y; }
+  .tip {
+    position: absolute; z-index: 2; pointer-events: none; white-space: nowrap;
     background: var(--wp-kaart); color: var(--primary-text-color);
     border: 1px solid var(--wp-rand); border-radius: 8px; padding: 6px 10px;
     font-size: 12px; line-height: 1.5; box-shadow: 0 2px 8px rgba(0,0,0,.25);
   }
-  .status-tip .kopregel { font-weight: 500; font-size: 13px; }
-  .status-tip .kopregel i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
-  .status-tip .bron { color: var(--secondary-text-color); }
+  .tip .kopregel { font-weight: 500; font-size: 13px; }
+  .tip i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+  .tip .bron { color: var(--secondary-text-color); }
+  .tip .waarde { display: flex; align-items: center; gap: 0; }
+  .tip .waarde b { margin-left: auto; padding-left: 14px; font-weight: 500; }
+  .tip .totaal { border-top: 1px solid var(--wp-rand); margin-top: 2px; padding-top: 2px; padding-left: 16px; }
+  .tip-lijn { position: absolute; width: 0; border-left: 1px dashed var(--secondary-text-color); pointer-events: none; }
+  .tip-punt { position: absolute; width: 8px; height: 8px; margin: -5px 0 0 -5px; border-radius: 50%; border: 1px solid var(--wp-kaart); pointer-events: none; }
   .grafiek svg { display: block; }
   .raster-lijn { stroke: var(--wp-rand); stroke-width: 1; }
   .as { font-size: 11px; fill: var(--secondary-text-color); }
