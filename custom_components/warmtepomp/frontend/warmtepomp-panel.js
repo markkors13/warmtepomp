@@ -41,10 +41,10 @@ const SOORTEN = {
   warm_water: ["Warm water", "var(--wp-water)"],
   koelen: ["Koelen", "var(--wp-koel)"],
   ontdooien: ["Ontdooien", "var(--wp-ontdooi)"],
-  standby: ["Stand-by", "var(--secondary-text-color)"],
+  standby: ["Stand-by", "var(--wp-rust)"],
   vorst: ["Vorstbeveiliging", "var(--wp-vorst)"],
   melding: ["Melding", "var(--warning-color, #e6a100)"],
-  onbekend: ["Onbekend", "var(--secondary-text-color)"],
+  onbekend: ["Onbekend", "var(--wp-onbekend)"],
 };
 const DETAILS = {
   "Compressor active": "compressor draait",
@@ -1102,15 +1102,26 @@ class WarmtepompPanel extends HTMLElement {
     const t0 = h.van;
     const t1 = h.tot;
     const xt = (t) => m.l + ((Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0)) * (W - m.l - m.r);
-    const delen = [];
+    // Aaneengesloten stukken per soort. Een korte onderbreking van de
+    // verbinding (unknown/unavailable) telt als de soort ervoor.
+    const stukken = [];
     data.forEach((p, i) => {
       const eind = i + 1 < data.length ? data[i + 1].t : t1;
-      const a = xt(p.t);
-      const b = xt(eind);
-      if (b - a < 0.2) return;
-      const [soort] = soortVan(p.s === "unavailable" || p.s === "unknown" ? null : p.s);
-      delen.push(`<rect x="${a.toFixed(1)}" y="${m.t}" width="${(b - a).toFixed(1)}" height="${H - m.t - m.b}" style="fill:${SOORTEN[soort][1]}" class="${soort === "standby" || soort === "onbekend" ? "status-rust" : ""}"><title>${esc(SOORTEN[soort][0])}</title></rect>`);
+      const weg = p.s === "unavailable" || p.s === "unknown";
+      const vorige = stukken[stukken.length - 1];
+      let [soort] = soortVan(weg ? null : p.s);
+      if (weg && vorige && eind - p.t < 10 * 60 * 1000) soort = vorige.soort;
+      if (vorige && vorige.soort === soort) vorige.eind = eind;
+      else stukken.push({ soort, begin: p.t, eind });
     });
+    const delen = [];
+    for (const s of stukken) {
+      // Op hele pixels, zodat aangrenzende stukken zonder naad aansluiten.
+      const a = Math.round(xt(s.begin));
+      const b = Math.round(xt(s.eind));
+      if (b <= a) continue;
+      delen.push(`<rect x="${a}" y="${m.t}" width="${b - a}" height="${H - m.t - m.b}" style="fill:${SOORTEN[s.soort][1]}" shape-rendering="crispEdges"><title>${esc(SOORTEN[s.soort][0])}</title></rect>`);
+    }
     delen.push(this._tijdas(W, H, m, t0, t1, xt));
     return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Status van de warmtepomp door de tijd">${delen.join("")}</svg>`;
   }
@@ -1296,7 +1307,10 @@ const CSS = `
     --wp-water: #2196f3;
     --wp-koel: #00bcd4;
     --wp-ontdooi: #ab47bc;
-    --wp-vorst: #3f51b5;
+    --wp-vorst: #7986cb;
+    /* Dekkend gemengd met de kaart, zodat balk en legenda gelijk zijn in licht en donker. */
+    --wp-rust: color-mix(in srgb, var(--secondary-text-color, #808080) 35%, var(--wp-kaart));
+    --wp-onbekend: color-mix(in srgb, var(--secondary-text-color, #808080) 12%, var(--wp-kaart));
     --wp-net: #7e57c2;
     --wp-doel: #f57c00;
     --wp-legionella: #e8543a;
@@ -1450,7 +1464,6 @@ const CSS = `
   .lijn { fill: none; stroke-width: 2.25; stroke-linejoin: round; }
   .lijn.streep { stroke-width: 1.75; stroke-dasharray: 5 4; }
   .vlak { opacity: .15; stroke: none; }
-  .status-rust { opacity: .25; }
   .legenda { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; font-size: 12px; color: var(--secondary-text-color); }
   .legenda i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -2px; }
   .legenda i.lijn { height: 0; border-radius: 0; border-top: 2px solid; background: none; vertical-align: 3px; }
