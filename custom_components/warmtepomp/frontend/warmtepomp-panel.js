@@ -45,6 +45,10 @@ const SOORTEN = {
   vorst: ["Vorstbeveiliging", "var(--wp-vorst)"],
   melding: ["Melding", "var(--warning-color, #e6a100)"],
   onbekend: ["Onbekend", "var(--wp-onbekend)"],
+  // Vraag naar warmte, maar de compressor draait niet (voorloop, nadraaien, uit).
+  verwarmen_uit: ["Verwarmen, compressor uit", "var(--wp-warm-uit)"],
+  warm_water_uit: ["Warm water, compressor uit", "var(--wp-water-uit)"],
+  koelen_uit: ["Koelen, compressor uit", "var(--wp-koel-uit)"],
 };
 const DETAILS = {
   "Compressor active": "compressor draait",
@@ -69,6 +73,16 @@ const soortVan = (status) => {
   if (status === "Frost protection") return ["vorst", ""];
   if (status.startsWith("Deicing active")) return ["ontdooien", ""];
   return ["melding", status];
+};
+
+// Soort voor de statusbalk: verwarmen/warm water/koelen alleen vol als de
+// compressor (of het elektrisch element) echt draait.
+const DRAAIT = new Set(["Compressor active", "Immersion heater active", "Immersion Heater active"]);
+const balkSoort = (status) => {
+  const [soort] = soortVan(status);
+  if (!["verwarmen", "warm_water", "koelen"].includes(soort)) return soort;
+  const detail = status.split(":")[1]?.trim();
+  return !detail || DRAAIT.has(detail) ? soort : `${soort}_uit`;
 };
 
 const esc = (tekst) =>
@@ -1085,8 +1099,8 @@ class WarmtepompPanel extends HTMLElement {
   // Soorten die in de statusbalk voorkomen, in vaste volgorde, voor de legenda.
   _statusSoorten() {
     const data = this._historie?.reeksen?.[this._extern("status")] || [];
-    const gezien = new Set(data.map((p) => soortVan(p.s === "unavailable" || p.s === "unknown" ? null : p.s)[0]));
-    const volgorde = ["verwarmen", "warm_water", "koelen", "ontdooien", "vorst", "melding", "standby"];
+    const gezien = new Set(data.map((p) => balkSoort(p.s === "unavailable" || p.s === "unknown" ? null : p.s)));
+    const volgorde = ["verwarmen", "verwarmen_uit", "warm_water", "warm_water_uit", "koelen", "koelen_uit", "ontdooien", "vorst", "melding", "standby"];
     const lijst = volgorde.filter((s) => gezien.has(s));
     return lijst.length ? lijst : ["verwarmen", "warm_water", "standby"];
   }
@@ -1109,7 +1123,7 @@ class WarmtepompPanel extends HTMLElement {
       const eind = i + 1 < data.length ? data[i + 1].t : t1;
       const weg = p.s === "unavailable" || p.s === "unknown";
       const vorige = stukken[stukken.length - 1];
-      let [soort] = soortVan(weg ? null : p.s);
+      let soort = balkSoort(weg ? null : p.s);
       if (weg && vorige && eind - p.t < 10 * 60 * 1000) soort = vorige.soort;
       if (vorige && vorige.soort === soort) vorige.eind = eind;
       else stukken.push({ soort, begin: p.t, eind });
@@ -1310,6 +1324,9 @@ const CSS = `
     --wp-vorst: #7986cb;
     /* Dekkend gemengd met de kaart, zodat balk en legenda gelijk zijn in licht en donker. */
     --wp-rust: color-mix(in srgb, var(--secondary-text-color, #808080) 35%, var(--wp-kaart));
+    --wp-warm-uit: color-mix(in srgb, var(--wp-warm) 40%, var(--wp-kaart));
+    --wp-water-uit: color-mix(in srgb, var(--wp-water) 40%, var(--wp-kaart));
+    --wp-koel-uit: color-mix(in srgb, var(--wp-koel) 40%, var(--wp-kaart));
     --wp-onbekend: color-mix(in srgb, var(--secondary-text-color, #808080) 12%, var(--wp-kaart));
     --wp-net: #7e57c2;
     --wp-doel: #f57c00;
