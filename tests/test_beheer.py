@@ -240,14 +240,14 @@ async def test_eerste_keer_krijgt_enige_telefoon_alles(omgeving):
     assert "meldingen" in beheer._store.data
 
 
-async def test_eerste_keer_slaat_remote_over(omgeving):
+async def test_eerste_keer_remote_telt_als_telefoon(omgeving):
+    # De iOS-app kan zich als "… Remote" registreren; dat is dan de echte.
     o = omgeving
     o.entry.options = {}
     o.hass.config_entries = SimpleNamespace(
         async_entries=lambda domein: [
-            SimpleNamespace(data={"device_name": "Mark’s iPhone"}),
             SimpleNamespace(data={"device_name": "Mark’s iPhone Remote"}),
         ]
     )
     beheer = await _beheer(o)
-    assert list(beheer.meldingen) == ["notify.mobile_app_marks_iphone"]
+    assert list(beheer.meldingen) == ["notify.mobile_app_marks_iphone_remote"]

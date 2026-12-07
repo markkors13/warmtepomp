@@ -26,7 +26,7 @@ def meldingsdiensten(hass: HomeAssistant) -> list[str]:
 
 
 def _is_telefoon(dienst: str) -> bool:
-    return dienst.startswith(VOORVOEGSEL) and not dienst.endswith("_remote")
+    return dienst.startswith(VOORVOEGSEL)
 
 
 def _companion_apps(hass: HomeAssistant) -> dict[str, Any]:
@@ -57,8 +57,7 @@ def startinstellingen(
     """
     dienst = oude_dienst
     if not dienst:
-        # Zonder "… Remote": dat is geen eigen telefoon.
-        telefoons = {d for d in _telefoons(hass) if _is_telefoon(d)}
+        telefoons = _telefoons(hass)
         dienst = next(iter(telefoons)) if len(telefoons) == 1 else None
     if not dienst:
         return None
@@ -108,7 +107,8 @@ async def async_toestellen(
             if (user := await hass.auth.async_get_user(user_id)) is not None:
                 gebruiker = user.name
         if entry is not None:
-            naam = entry.title or entry.data.get("device_name")
+            # device_name volgt een hernoeming in de app, de titel niet.
+            naam = entry.data.get("device_name") or entry.title
         else:
             naam = dienst.removeprefix(VOORVOEGSEL).replace("_", " ")
         item = instellingen.get(dienst, {"aan": False, "soorten": list(soorten)})
