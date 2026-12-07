@@ -265,6 +265,11 @@ class WarmtepompPanel extends HTMLElement {
     root.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") this._tijdBevestigen(ev.target);
     });
+    root.addEventListener("pointermove", (ev) => this._statusTip(ev));
+    root.addEventListener("pointerdown", (ev) => this._statusTip(ev));
+    root.addEventListener("pointerout", (ev) => {
+      if (ev.target.closest?.(".statusbalk") && !ev.relatedTarget?.closest?.(".statusbalk")) this._statusTip(null);
+    });
     this._resize?.observe(this._main);
     this._sleutel = this._stateSleutel();
     this._render();
@@ -1118,26 +1123,82 @@ class WarmtepompPanel extends HTMLElement {
     const xt = (t) => m.l + ((Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0)) * (W - m.l - m.r);
     // Aaneengesloten stukken per soort. Een korte onderbreking van de
     // verbinding (unknown/unavailable) telt als de soort ervoor.
+    // Ook per oorspronkelijke status (voor de tooltip), op dezelfde manier.
     const stukken = [];
+    const statussen = [];
     data.forEach((p, i) => {
       const eind = i + 1 < data.length ? data[i + 1].t : t1;
       const weg = p.s === "unavailable" || p.s === "unknown";
       const vorige = stukken[stukken.length - 1];
+      const vorigeStatus = statussen[statussen.length - 1];
       let soort = balkSoort(weg ? null : p.s);
-      if (weg && vorige && eind - p.t < 10 * 60 * 1000) soort = vorige.soort;
+      let status = weg ? null : p.s;
+      if (weg && vorige && eind - p.t < 10 * 60 * 1000) {
+        soort = vorige.soort;
+        status = vorigeStatus.status;
+      }
       if (vorige && vorige.soort === soort) vorige.eind = eind;
       else stukken.push({ soort, begin: p.t, eind });
+      if (vorigeStatus && vorigeStatus.status === status) vorigeStatus.eind = eind;
+      else statussen.push({ status, soort, begin: p.t, eind });
     });
+    this._statusDelen = statussen.filter((s) => s.eind > t0);
     const delen = [];
     for (const s of stukken) {
       // Op hele pixels, zodat aangrenzende stukken zonder naad aansluiten.
       const a = Math.round(xt(s.begin));
       const b = Math.round(xt(s.eind));
       if (b <= a) continue;
-      delen.push(`<rect x="${a}" y="${m.t}" width="${b - a}" height="${H - m.t - m.b}" style="fill:${SOORTEN[s.soort][1]}" shape-rendering="crispEdges"><title>${esc(SOORTEN[s.soort][0])}</title></rect>`);
+      delen.push(`<rect x="${a}" y="${m.t}" width="${b - a}" height="${H - m.t - m.b}" style="fill:${SOORTEN[s.soort][1]}" shape-rendering="crispEdges"/>`);
     }
     delen.push(this._tijdas(W, H, m, t0, t1, xt));
-    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Status van de warmtepomp door de tijd">${delen.join("")}</svg>`;
+    return `<div class="statusbalk" data-t0="${t0}" data-t1="${t1}" data-l="${m.l}" data-r="${m.r}" data-w="${W}"><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Status van de warmtepomp door de tijd">${delen.join("")}</svg></div>`;
+  }
+
+  // Tooltip bij de statusbalk: status, begin, einde en duur onder de muis.
+  _statusTip(ev) {
+    const oud = this.shadowRoot.querySelector(".status-tip");
+    const balk = ev?.target?.closest?.(".statusbalk");
+    if (!balk || !this._statusDelen?.length) {
+      if (ev === null || (ev && ev.type === "pointerdown")) oud?.remove();
+      return;
+    }
+    const svg = balk.querySelector("svg");
+    const vak = svg.getBoundingClientRect();
+    const schaal = vak.width / Number(balk.dataset.w);
+    const x = (ev.clientX - vak.left) / schaal;
+    const l = Number(balk.dataset.l);
+    const r = Number(balk.dataset.r);
+    const t0 = Number(balk.dataset.t0);
+    const t1 = Number(balk.dataset.t1);
+    const t = t0 + ((x - l) / (Number(balk.dataset.w) - l - r)) * (t1 - t0);
+    const deel = this._statusDelen.find((d) => d.begin <= t && t < d.eind);
+    if (!deel || x < l || x > Number(balk.dataset.w) - r) {
+      oud?.remove();
+      return;
+    }
+    const [hoofd, detail] = soortVan(deel.status);
+    const omschrijving = deel.status === null
+      ? "Onbekend"
+      : hoofd === "melding" ? detail : SOORTEN[hoofd][0] + (detail ? `: ${detail}` : "");
+    const moment = (ms) => this._tijd(ms, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    const begin = Math.max(deel.begin, t0);
+    const nu = deel.eind >= t1;
+    const minuten = Math.round((deel.eind - begin) / 60000);
+    const duur = minuten < 60 ? `${minuten} min` : `${Math.floor(minuten / 60)} u ${String(minuten % 60).padStart(2, "0")} min`;
+    const tip = oud || document.createElement("div");
+    tip.className = "status-tip";
+    tip.innerHTML = `<div class="kopregel"><i style="background:${SOORTEN[deel.soort][1]}"></i>${esc(omschrijving)}</div>
+      ${deel.status && deel.status !== omschrijving ? `<div class="bron">${esc(deel.status)}</div>` : ""}
+      <div>${esc(moment(begin))} – ${nu ? "nu" : esc(moment(deel.eind))}</div>
+      <div>Duur: ${duur}${deel.begin < t0 ? " (of langer)" : ""}</div>`;
+    if (!oud) balk.appendChild(tip);
+    else if (tip.parentNode !== balk) balk.appendChild(tip);
+    // Naast de muis, binnen de breedte van de balk.
+    const px = ev.clientX - balk.getBoundingClientRect().left;
+    const breed = tip.offsetWidth;
+    const links = px + 12 + breed > balk.clientWidth ? Math.max(0, px - 12 - breed) : px + 12;
+    tip.style.left = `${links}px`;
   }
 
   // Gestapelde staven: kWh per dag voor verwarming, warm water en koelen.
@@ -1473,6 +1534,17 @@ const CSS = `
   .schakelaar.aan span { transform: translateX(20px); }
 
   .grafiek { width: 100%; overflow: hidden; }
+  .grafiek:has(.statusbalk) { overflow: visible; }
+  .statusbalk { position: relative; overflow-x: clip; overflow-y: visible; }
+  .status-tip {
+    position: absolute; top: 34px; z-index: 2; pointer-events: none; white-space: nowrap;
+    background: var(--wp-kaart); color: var(--primary-text-color);
+    border: 1px solid var(--wp-rand); border-radius: 8px; padding: 6px 10px;
+    font-size: 12px; line-height: 1.5; box-shadow: 0 2px 8px rgba(0,0,0,.25);
+  }
+  .status-tip .kopregel { font-weight: 500; font-size: 13px; }
+  .status-tip .kopregel i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+  .status-tip .bron { color: var(--secondary-text-color); }
   .grafiek svg { display: block; }
   .raster-lijn { stroke: var(--wp-rand); stroke-width: 1; }
   .as { font-size: 11px; fill: var(--secondary-text-color); }
