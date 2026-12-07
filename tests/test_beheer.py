@@ -238,3 +238,16 @@ async def test_eerste_keer_krijgt_enige_telefoon_alles(omgeving):
     }
     # Bewaard, zodat een tweede telefoon later niets verandert.
     assert "meldingen" in beheer._store.data
+
+
+async def test_eerste_keer_slaat_remote_over(omgeving):
+    o = omgeving
+    o.entry.options = {}
+    o.hass.config_entries = SimpleNamespace(
+        async_entries=lambda domein: [
+            SimpleNamespace(data={"device_name": "Mark’s iPhone"}),
+            SimpleNamespace(data={"device_name": "Mark’s iPhone Remote"}),
+        ]
+    )
+    beheer = await _beheer(o)
+    assert list(beheer.meldingen) == ["notify.mobile_app_marks_iphone"]

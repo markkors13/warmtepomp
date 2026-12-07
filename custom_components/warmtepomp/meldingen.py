@@ -57,7 +57,8 @@ def startinstellingen(
     """
     dienst = oude_dienst
     if not dienst:
-        telefoons = _telefoons(hass)
+        # Zonder "… Remote": dat is geen eigen telefoon.
+        telefoons = {d for d in _telefoons(hass) if _is_telefoon(d)}
         dienst = next(iter(telefoons)) if len(telefoons) == 1 else None
     if not dienst:
         return None
