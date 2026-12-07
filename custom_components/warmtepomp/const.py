@@ -107,8 +107,15 @@ STANDAARD_ENTITEITEN: dict[str, str] = {
 
 # Opties.
 CONF_MELDING_DIENST = "melding_dienst"
-# Waarde van melding_dienst voor "geen pushmelding" (alleen een melding in HA).
+# Oude optie (één telefoon); nu per telefoon in het paneel. MELDING_UIT = geen push.
 MELDING_UIT = "uit"
+
+# Soorten pushmeldingen: id -> (naam, uitleg).
+MELDING_SOORTEN = {
+    "gestart": ("Run gestart", "De boiler gaat omhoog voor een legionellarun."),
+    "klaar": ("Run klaar of gestopt", "De run is voorbij en de boiler staat weer op de normale temperatuur."),
+    "mislukt": ("Doel niet gehaald", "De boiler haalde de temperatuur van de run niet."),
+}
 CONF_NORMALE_TEMPERATUUR = "normale_temperatuur"
 STANDAARD_NORMALE_TEMPERATUUR = 50
 

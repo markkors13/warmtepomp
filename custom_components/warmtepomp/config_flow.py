@@ -16,15 +16,12 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er, selector
 
 from .const import (
-    CONF_MELDING_DIENST,
     CONF_NORMALE_TEMPERATUUR,
     DOMAIN,
     ENTITEIT_VELDEN,
-    MELDING_UIT,
     STANDAARD_ENTITEITEN,
     STANDAARD_NORMALE_TEMPERATUUR,
 )
-from .meldingen import meldingsdiensten, standaard_meldingsdienst
 
 ROLLEN = {rol for rol, _, _ in ENTITEIT_VELDEN}
 
@@ -101,19 +98,9 @@ class WarmtepompOptionsFlow(OptionsFlowWithReload):
                 self.hass.config_entries.async_update_entry(self.config_entry, data=data)
                 return self.async_create_entry(data=opties)
 
-        diensten = meldingsdiensten(self.hass)
-        huidig = self.config_entry.options.get(CONF_MELDING_DIENST) or (
-            standaard_meldingsdienst(self.hass) or MELDING_UIT
-        )
+        # Pushmeldingen stel je per telefoon in op het tabblad Instellingen.
         schema = vol.Schema(
             {
-                vol.Required(CONF_MELDING_DIENST, default=huidig): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=[MELDING_UIT, *diensten],
-                        translation_key=CONF_MELDING_DIENST,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                ),
                 vol.Required(
                     CONF_NORMALE_TEMPERATUUR,
                     default=self.config_entry.options.get(

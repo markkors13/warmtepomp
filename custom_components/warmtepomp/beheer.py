@@ -29,6 +29,7 @@ from .const import (
     CONF_BOILER_DOEL,
     CONF_MELDING_DIENST,
     CONF_NORMALE_TEMPERATUUR,
+    MELDING_SOORTEN,
     MELDING_UIT,
     OPSLAG_SLEUTEL,
     OPSLAG_VERSIE,
@@ -36,7 +37,7 @@ from .const import (
     STANDAARD_NORMALE_TEMPERATUUR,
 )
 from .legionella import LegionellaRun, Periode, lopende_periode, volgende_periode
-from .meldingen import standaard_meldingsdienst
+from .meldingen import async_toestellen, ontvangers, opgeschoond, startinstellingen
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +84,8 @@ class LegionellaBeheer:
         self.laatste: dict[str, Any] | None = None
         # Na "Stoppen": tot dit moment geen nieuwe start van dezelfde periode.
         self.overslaan_tot: datetime | None = None
+        # Pushmeldingen per telefoon: {dienst: {"aan", "soorten"}}.
+        self.meldingen: dict[str, dict[str, Any]] = {}
         self._timer: CALLBACK_TYPE | None = None
         self._ontkoppel: list[Callable[[], None]] = []
 
@@ -92,6 +95,7 @@ class LegionellaBeheer:
         data = await self._store.async_load()
         if data is None:
             self.runs = [LegionellaRun.van_dict(STANDAARD_RUN)]  # type: ignore[list-item]
+            self._start_meldingen()
             await self._store.async_save(self._opslag_data())
             return
         self.runs = [
@@ -103,6 +107,22 @@ class LegionellaBeheer:
         self.laatste = data.get("laatste")
         if (tot := data.get("overslaan_tot")) is not None:
             self.overslaan_tot = dt_util.parse_datetime(tot)
+        if "meldingen" in data:
+            self.meldingen = opgeschoond(data["meldingen"], MELDING_SOORTEN)
+        elif self._start_meldingen():
+            await self._async_bewaar()
+
+    def _start_meldingen(self) -> bool:
+        """Eerste keer: de telefoon uit de oude optie krijgt alle meldingen."""
+        oud = self.entry.options.get(CONF_MELDING_DIENST)
+        if oud == MELDING_UIT:
+            self.meldingen = {}
+            return True
+        start = startinstellingen(self.hass, oud, MELDING_SOORTEN)
+        if start is None:
+            return False
+        self.meldingen = start
+        return True
 
     def _opslag_data(self) -> dict[str, Any]:
         return {
@@ -110,6 +130,7 @@ class LegionellaBeheer:
             "lopend": self.lopend,
             "laatste": self.laatste,
             "overslaan_tot": _iso(self.overslaan_tot),
+            "meldingen": self.meldingen,
         }
 
     async def _async_bewaar(self) -> None:
@@ -155,12 +176,22 @@ class LegionellaBeheer:
             self.entry.options.get(CONF_NORMALE_TEMPERATUUR, STANDAARD_NORMALE_TEMPERATUUR)
         )
 
-    @property
-    def meldingsdienst(self) -> str | None:
-        dienst = self.entry.options.get(CONF_MELDING_DIENST)
-        if dienst == MELDING_UIT:
-            return None
-        return dienst or standaard_meldingsdienst(self.hass)
+    async def async_meldingen(self) -> dict[str, Any]:
+        """Telefoons en soorten meldingen, voor het paneel."""
+        return {
+            "toestellen": await async_toestellen(self.hass, self.meldingen, list(MELDING_SOORTEN)),
+            "soorten": [
+                {"id": soort, "naam": naam, "uitleg": uitleg}
+                for soort, (naam, uitleg) in MELDING_SOORTEN.items()
+            ],
+        }
+
+    async def async_bewaar_melding(self, dienst: str, aan: bool, soorten: list[str]) -> None:
+        self.meldingen = {
+            **self.meldingen,
+            dienst: {"aan": aan, "soorten": [s for s in MELDING_SOORTEN if s in soorten]},
+        }
+        await self._async_bewaar()
 
     # -- wijzigingen vanuit het paneel ------------------------------------------
 
@@ -247,6 +278,7 @@ class LegionellaBeheer:
             eind = periode.einde.astimezone(dt_util.get_default_time_zone())
             _LOGGER.info("Legionellarun gestart: %s °C tot %s", periode.temperatuur, eind)
             self._meld(
+                "gestart",
                 "Legionellarun gestart",
                 f"De boiler gaat naar {periode.temperatuur} °C tot {eind:%H:%M}.",
             )
@@ -273,13 +305,16 @@ class LegionellaBeheer:
         self.lopend = None
         _LOGGER.info("Legionellarun klaar, hoogste boilertemperatuur %s °C", hoogste)
         bereikt = "onbekend" if hoogste is None else f"{hoogste:.0f} °C"
+        soort = "klaar"
         if gestopt:
             titel = "Legionellarun gestopt"
         elif gehaald:
             titel = "Legionellarun klaar"
         else:
             titel = "Legionellarun: doel niet gehaald"
+            soort = "mislukt"
         self._meld(
+            soort,
             titel,
             f"Hoogste boilertemperatuur {bereikt} (doel {temperatuur} °C). "
             f"De boiler staat weer op {vorige:.0f} °C.",
@@ -342,16 +377,17 @@ class LegionellaBeheer:
             return False
         return True
 
-    def _meld(self, titel: str, tekst: str) -> None:
-        dienst = self.meldingsdienst
-        if dienst is None:
+    def _meld(self, soort: str, titel: str, tekst: str) -> None:
+        """Pushmelding naar de telefoons die deze soort willen; anders in HA."""
+        diensten = ontvangers(self.hass, self.meldingen, soort)
+        if not diensten:
             persistent_notification.async_create(
                 self.hass, tekst, title=titel, notification_id="warmtepomp_legionella"
             )
             return
-        domein, _, naam = dienst.partition(".")
 
-        async def _stuur() -> None:
+        async def _stuur(dienst: str) -> None:
+            domein, _, naam = dienst.partition(".")
             try:
                 await self.hass.services.async_call(
                     domein, naam, {"title": titel, "message": tekst}, blocking=True
@@ -359,7 +395,8 @@ class LegionellaBeheer:
             except HomeAssistantError as err:
                 _LOGGER.warning("Pushmelding via %s mislukt: %s", dienst, err)
 
-        self.hass.async_create_task(_stuur())
+        for dienst in diensten:
+            self.hass.async_create_task(_stuur(dienst))
 
     # -- paneel -----------------------------------------------------------------
 
@@ -379,5 +416,4 @@ class LegionellaBeheer:
                 "temperatuur": volgende.temperatuur,
             },
             "normale_temperatuur": self.normale_temperatuur,
-            "meldingsdienst": self.meldingsdienst,
         }

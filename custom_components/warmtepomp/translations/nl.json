@@ -52,7 +52,6 @@
       "init": {
         "title": "Opties Warmtepomp",
         "data": {
-          "melding_dienst": "Pushmeldingen naar",
           "normale_temperatuur": "Normale boilertemperatuur",
           "boiler_doel": "Boiler: gewenste temperatuur (number)",
           "boiler": "Boiler: temperatuur (sensor)",
@@ -87,13 +86,6 @@
         "data_description": {
           "normale_temperatuur": "Na een legionellarun terug naar deze temperatuur als de boiler bij de start al op runtemperatuur stond."
         }
-      }
-    }
-  },
-  "selector": {
-    "melding_dienst": {
-      "options": {
-        "uit": "Geen pushmelding (alleen in Home Assistant)"
       }
     }
   },

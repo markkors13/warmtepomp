@@ -193,3 +193,48 @@ async def test_run_uitzetten_tijdens_run(omgeving):
     await beheer.async_bewaar_run(replace(run, actief=False))
     assert beheer.lopend is None
     assert float(o.hass.states[DOEL].state) == 50
+
+
+async def test_meldingen_per_telefoon_en_soort(omgeving):
+    o = omgeving
+    o.hass.services.async_services_for_domain = lambda d: {
+        "mobile_app_a": None,
+        "mobile_app_b": None,
+        "notify": None,
+    }
+    beheer = await _beheer(o)
+    assert beheer.meldingen == {}  # oude optie "uit": niemand
+    await beheer.async_bewaar_melding("notify.mobile_app_a", True, ["gestart", "klaar", "mislukt"])
+    await beheer.async_bewaar_melding("notify.mobile_app_b", True, ["klaar", "onzin"])
+    assert beheer.meldingen["notify.mobile_app_b"]["soorten"] == ["klaar"]
+
+    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    await asyncio.gather(*o.hass.taken)
+    push = [(a[1], a[2]["title"]) for a in o.hass.aanroepen if a[0] == "notify"]
+    assert push == [("mobile_app_a", "Legionellarun gestart")]
+    assert o.meldingen == []  # gepusht, dus geen melding in HA
+
+    beheer.lopend["hoogste"] = 65
+    o.klok["nu"] = datetime(2026, 12, 6, 17, 30, tzinfo=AMS)
+    await beheer.async_evalueer()
+    await asyncio.gather(*o.hass.taken)
+    push = [(a[1], a[2]["title"]) for a in o.hass.aanroepen if a[0] == "notify"]
+    assert sorted(push[1:]) == [
+        ("mobile_app_a", "Legionellarun klaar"),
+        ("mobile_app_b", "Legionellarun klaar"),
+    ]
+
+
+async def test_eerste_keer_krijgt_enige_telefoon_alles(omgeving):
+    o = omgeving
+    o.entry.options = {}
+    o.hass.config_entries = SimpleNamespace(
+        async_entries=lambda domein: [SimpleNamespace(data={"device_name": "Marks iPhone"})]
+    )
+    beheer = await _beheer(o)
+    assert beheer.meldingen == {
+        "notify.mobile_app_marks_iphone": {"aan": True, "soorten": ["gestart", "klaar", "mislukt"]}
+    }
+    # Bewaard, zodat een tweede telefoon later niets verandert.
+    assert "meldingen" in beheer._store.data
