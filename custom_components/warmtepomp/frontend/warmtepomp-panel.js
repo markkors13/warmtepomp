@@ -147,6 +147,12 @@ const vervang = (doel, html) => {
 // Achtergrond-updates wachten tot zo lang na de laatste scrollbeweging.
 const SCROLL_RUST_MS = 400;
 
+// Wat er al geladen is, voor de volgende keer dat het paneel opent: HA maakt
+// het paneel bij elk bezoek opnieuw aan. Zo staat alles er meteen en wordt
+// alleen ververst wat verouderd is.
+const GEHEUGEN = {};
+const BEWAARD = ["_data", "_historie", "_verbruik", "_graaddag", "_integraal", "_integraalGeladen"];
+
 const foutTekst = (err) =>
   err?.message || err?.error?.message || (typeof err === "object" ? JSON.stringify(err) : String(err));
 // ERR_CONNECTION_LOST (3) uit home-assistant-js-websocket.
@@ -236,6 +242,7 @@ class WarmtepompPanel extends HTMLElement {
   }
 
   _bouw() {
+    for (const veld of BEWAARD) if (GEHEUGEN[veld] !== undefined) this[veld] = GEHEUGEN[veld];
     const root = this.shadowRoot;
     root.innerHTML = `<style>${CSS}</style>
       <div class="kop">
@@ -276,7 +283,12 @@ class WarmtepompPanel extends HTMLElement {
     this._render();
   }
 
-  async _laad() {
+  _laad() {
+    this._laadt ??= this._laadNu().finally(() => (this._laadt = null));
+    return this._laadt;
+  }
+
+  async _laadNu() {
     if (!this._hass) return;
     if (this._hass.connected === false) {
       this._herladen = true;
@@ -687,7 +699,12 @@ class WarmtepompPanel extends HTMLElement {
 
   // -- render ---------------------------------------------------------------
 
+  _bewaar() {
+    for (const veld of BEWAARD) GEHEUGEN[veld] = this[veld];
+  }
+
   _render() {
+    this._bewaar();
     if (!this._main || !this._hass) return;
     const actief = this.shadowRoot.activeElement;
     if (actief && ["INPUT", "SELECT", "TEXTAREA"].includes(actief.tagName)) {
