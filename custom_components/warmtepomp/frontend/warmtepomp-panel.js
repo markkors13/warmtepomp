@@ -20,10 +20,10 @@ const TABS = [
   ["instellingen", "Instellingen"],
 ];
 const BEREIKEN = [
+  ["4", "4 uur"],
+  ["6", "6 uur"],
   ["12", "12 uur"],
   ["24", "24 uur"],
-  ["72", "3 dagen"],
-  ["168", "week"],
 ];
 const VERVERS_MS = 60_000;
 const HISTORIE_MS = 5 * 60_000;
@@ -392,7 +392,7 @@ class WarmtepompPanel extends HTMLElement {
     if (!this._data || this._historieBezig) return;
     const nu = Date.now();
     if (!forceer && this._historie?.bereik === this._bereik && nu - this._historie.geladen < HISTORIE_MS) return;
-    const rollen = ["binnen", "buiten", "boiler", "boiler_doel", "aanvoer", "aanvoer_wens", "retour", "vermogen", "opbrengst", "status"];
+    const rollen = ["binnen", "buiten", "boiler", "boiler_doel", "aanvoer", "aanvoer_wens", "retour", "vermogen", "opbrengst", "integraal", "integraal_start", "status"];
     const ids = [...new Set(rollen.map((rol) => this._extern(rol)).filter(Boolean))];
     if (!ids.length) return;
     this._historieBezig = true;
@@ -807,7 +807,27 @@ class WarmtepompPanel extends HTMLElement {
         ${this._integraalTegel()}
       </section>
 
-      ${this._legionellaKaart(true)}`;
+      ${this._legionellaKaart(true)}
+
+      ${this._gegevensKaart()}`;
+  }
+
+  // Instellingen van de warmtepomp zelf (alleen-lezen).
+  _gegevensKaart() {
+    const rij = (label, waarde) => (waarde === null || waarde === undefined ? "" : `<dt>${label}</dt><dd>${waarde}</dd>`);
+    const modulatie = { off: "uit", modulating: "modulerend", thermostat: "thermostaat" }[this._rol("kamermodulatie")] ?? this._rol("kamermodulatie");
+    return `<h2 class="tussenkop">Warmtepomp</h2>
+      <section class="kaart">
+        <dl class="gegevens">
+          ${rij("Wenstemperatuur binnen", this._rol("binnen_wens") === null ? null : graden(this._rol("binnen_wens"), 0))}
+          ${rij("Kamermodulatie", modulatie === null ? null : esc(modulatie))}
+          ${rij("Stooklijn", this._rol("stooklijn") === null ? null : fmt(this._rol("stooklijn"), 2))}
+          ${rij("Min. aanvoer", this._rol("min_aanvoer") === null ? null : graden(this._rol("min_aanvoer"), 0))}
+          ${rij("Energie-integraal start", this._rol("integraal_start") === null ? null : fmt(this._rol("integraal_start")))}
+          ${rij("Boiler gewenst", this._rol("boiler_doel") === null ? null : graden(this._rol("boiler_doel"), 0))}
+          ${rij("Normale boilertemperatuur", graden(this._data.normale_temperatuur, 0))}
+        </dl>
+      </section>`;
   }
 
   _metEenheid(rol, decimalen) {
@@ -968,6 +988,8 @@ class WarmtepompPanel extends HTMLElement {
         </div>
       </section>
 
+      ${this._extern("integraal") ? this._integraalGrafiek(B, reeks) : ""}
+
       <section class="kaart">
         <h2>Status</h2>
         <div class="grafiek">${this._statusBalk(B)}</div>
@@ -1039,6 +1061,30 @@ class WarmtepompPanel extends HTMLElement {
         boven: m.t,
       };
     });
+  }
+
+  // Energie-integraal met de grenzen waarop de compressor start en stopt.
+  _integraalGrafiek(B, reeks) {
+    const h = this._historie;
+    const eenheid = this._st(this._extern("integraal"))?.attributes?.unit_of_measurement || "°min";
+    let start = this._extern("integraal_start") ? reeks("integraal_start") : [];
+    // Een instelling die niet veranderd is, heeft soms geen geschiedenis.
+    const startNu = this._rolGetal("integraal_start");
+    if (!start.length && startNu !== null) start = [{ t: h.van, v: startNu }];
+    const integraal = reeks("integraal");
+    return `<section class="kaart">
+        <h2>Energie-integraal</h2>
+        <div class="grafiek">${!integraal.length ? '<p class="sub">Geen gegevens in deze periode.</p>' : this._lijnGrafiek(B, [
+          { data: start, kleur: "var(--wp-doel)", as: "l", trap: true, streep: true, naam: "start", dec: 0 },
+          { data: [{ t: h.van, v: INTEGRAAL_STOP }], kleur: "var(--secondary-text-color)", as: "l", trap: true, streep: true, naam: "stop", dec: 0 },
+          { data: integraal, kleur: "var(--wp-net)", as: "l", trap: true, naam: "integraal", dec: 0 },
+        ], { eenheidL: "", tipEenheid: ` ${eenheid}`, label: "Energie-integraal met start- en stopgrens van de compressor", tip: "integraal" })}</div>
+        <div class="legenda">
+          <span><i style="background:var(--wp-net)"></i>integraal (${esc(eenheid)})</span>
+          <span><i class="lijn streep" style="border-color:var(--wp-doel)"></i>compressor start</span>
+          <span><i class="lijn streep" style="border-color:var(--secondary-text-color)"></i>compressor stopt</span>
+        </div>
+      </section>`;
   }
 
   // Lijngrafiek met tijdas over het gekozen bereik; reeksen op as l of r.
@@ -1123,7 +1169,7 @@ class WarmtepompPanel extends HTMLElement {
           p = q;
         }
         if (!p) continue;
-        const eenheid = opties[`eenheid${r.as.toUpperCase()}`] ?? "";
+        const eenheid = opties.tipEenheid ?? opties[`eenheid${r.as.toUpperCase()}`] ?? "";
         const yy = y(r.as, p.v);
         regels.push({ yy, html: `<div class="waarde"><i style="background:${r.kleur}"></i>${esc(r.naam || "")}<b>${fmt(p.v, r.dec ?? 1)}${eenheid}</b></div>` });
         punten.push({ y: yy, kleur: r.kleur });
@@ -1194,7 +1240,8 @@ class WarmtepompPanel extends HTMLElement {
   _tijdas(W, H, m, t0, t1, xt) {
     const uren = (t1 - t0) / 3_600_000;
     const stap =
-      uren <= 12 ? (W < 500 ? 3 : 2)
+      uren <= 6 ? (W < 500 ? 2 : 1)
+      : uren <= 12 ? (W < 500 ? 3 : 2)
       : uren <= 24 ? (W < 500 ? 6 : 3)
       : uren <= 72 ? (W < 500 ? 12 : 6)
       : 24;
@@ -1445,9 +1492,6 @@ class WarmtepompPanel extends HTMLElement {
       </section>`;
     }).join("");
 
-    const rij = (label, waarde) => (waarde === null || waarde === undefined ? "" : `<dt>${label}</dt><dd>${waarde}</dd>`);
-    const modulatie = { off: "uit", modulating: "modulerend", thermostat: "thermostaat" }[this._rol("kamermodulatie")] ?? this._rol("kamermodulatie");
-
     return `
       ${d.lopend ? this._legionellaKaart(true) : ""}
       <h2 class="tussenkop">Legionella</h2>
@@ -1458,21 +1502,12 @@ class WarmtepompPanel extends HTMLElement {
 
       ${this._meldingenKaart()}
 
-      <h2 class="tussenkop">Warmtepomp</h2>
+      <h2 class="tussenkop">Integratie</h2>
       <section class="kaart">
-        <dl class="gegevens">
-          ${rij("Wenstemperatuur binnen", this._rol("binnen_wens") === null ? null : graden(this._rol("binnen_wens"), 0))}
-          ${rij("Kamermodulatie", modulatie === null ? null : esc(modulatie))}
-          ${rij("Stooklijn", this._rol("stooklijn") === null ? null : fmt(this._rol("stooklijn"), 2))}
-          ${rij("Min. aanvoer", this._rol("min_aanvoer") === null ? null : graden(this._rol("min_aanvoer"), 0))}
-          ${rij("Energie-integraal start", this._rol("integraal_start") === null ? null : fmt(this._rol("integraal_start")))}
-          ${rij("Boiler gewenst", this._rol("boiler_doel") === null ? null : graden(this._rol("boiler_doel"), 0))}
-          ${rij("Normale boilertemperatuur", graden(d.normale_temperatuur, 0))}
-        </dl>
+        <p class="sub">Gekoppelde entiteiten en de normale boilertemperatuur zijn te wijzigen in de opties van de integratie. De huidige waarden staan op het tabblad Status.</p>
         <div class="knoppen">
           ${this._hass?.user?.is_admin ? '<button class="knop" data-actie="opties">Opties wijzigen</button>' : ""}
         </div>
-        <p class="sub">Gekoppelde entiteiten en de normale boilertemperatuur zijn te wijzigen in de opties van de integratie.</p>
       </section>`;
   }
 }
