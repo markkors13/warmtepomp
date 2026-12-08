@@ -34,6 +34,25 @@ const BOILER_MAX = 70;
 const INTEGRAAL_VENSTER_MS = 8 * 60_000;
 // Bij 0 °min stopt de compressor weer (de integraal is dan weer bijgetrokken).
 const INTEGRAAL_STOP = 0;
+// Ruimteregeling: grenzen uit de automatisering "Warmtepomp - ruimteregeling op
+// 24u-buitentemperatuur + verwachting" (8-12-2026). Pas ze daar én hier aan.
+const REGELING = {
+  naam: "ruimteregeling",
+  weer: "weather.forecast_home",
+  logNaam: "Warmtepomp ruimteregeling",
+  minuut: 0, // controle elk uur op deze minuut
+  naarModGem: 4, // 24u-gemiddelde onder …
+  naarModVerw: 3, // … én verwacht minimum onder …
+  terugGem: 7, // terug als 24u-gemiddelde boven …
+  terugMinGem: 4, // … of gemiddelde boven … én
+  terugVerw: 5, // verwacht minimum boven …
+};
+const VERWACHTING_MS = 15 * 60_000;
+const STANDEN = {
+  modulating: ["Modulerend", "var(--wp-koel)", "de kamertemperatuur stuurt de aanvoertemperatuur bij"],
+  thermostat: ["Thermostaat", "var(--wp-groen)", "de verwarming schakelt uit zodra de kamer op temperatuur is"],
+  off: ["Uit", "var(--wp-rust)", "de kamertemperatuur heeft geen invloed op de verwarming"],
+};
 
 // Hoofdtoestand uit de statuscode van de buitenunit.
 const SOORTEN = {
@@ -151,7 +170,7 @@ const SCROLL_RUST_MS = 400;
 // het paneel bij elk bezoek opnieuw aan. Zo staat alles er meteen en wordt
 // alleen ververst wat verouderd is.
 const GEHEUGEN = {};
-const BEWAARD = ["_data", "_historie", "_verbruik", "_graaddag", "_integraal", "_integraalGeladen"];
+const BEWAARD = ["_data", "_historie", "_verbruik", "_graaddag", "_integraal", "_integraalGeladen", "_verwachting", "_regelingLog"];
 
 const foutTekst = (err) =>
   err?.message || err?.error?.message || (typeof err === "object" ? JSON.stringify(err) : String(err));
@@ -307,8 +326,75 @@ class WarmtepompPanel extends HTMLElement {
     }
     if (this._tab === "instellingen") await this._laadMeldingen();
     if (this._tab === "grafieken") this._laadHistorie();
+    if (this._tab === "status") this._laadRegeling();
     if (this._data && !this._integraalGeladen) await this._laadIntegraal();
     this._achtergrondRender();
+  }
+
+  // Weersverwachting (uurlijks) en de laatste omschakeling uit het logboek.
+  async _laadRegeling() {
+    if (this._regelingBezig || !this._data) return;
+    this._regelingBezig = true;
+    let veranderd = false;
+    try {
+      const weer = this._weerEntiteit();
+      if (weer && (!this._verwachting || Date.now() - this._verwachting.geladen > VERWACHTING_MS)) {
+        try {
+          const ruw = await this._hass.callWS({
+            type: "call_service",
+            domain: "weather",
+            service: "get_forecasts",
+            target: { entity_id: weer },
+            service_data: { type: "hourly" },
+            return_response: true,
+          });
+          const lijst = ruw?.response?.[weer]?.forecast || [];
+          const punten = lijst
+            .map((f) => ({ t: Date.parse(f.datetime), v: getal(f.temperature) }))
+            .filter((p) => Number.isFinite(p.t) && p.v !== null);
+          this._verwachting = { geladen: Date.now(), punten, fout: null };
+        } catch (err) {
+          if (verbindingWeg(err)) return;
+          this._verwachting = { geladen: Date.now(), punten: this._verwachting?.punten || [], fout: foutTekst(err) };
+        }
+        veranderd = true;
+      }
+      const sel = this._st(this._extern("kamermodulatie"));
+      const sinds = ms(sel?.last_changed);
+      if (sel && Number.isFinite(sinds) && this._regelingLog?.sinds !== sinds) {
+        try {
+          const ruw = await this._hass.callWS({
+            type: "logbook/get_events",
+            start_time: new Date(sinds - 30 * 60_000).toISOString(),
+            end_time: new Date().toISOString(),
+            entity_ids: [sel.entity_id],
+          });
+          const eigen = (ruw || []).filter((e) => e.name === REGELING.logNaam && e.message && e.message.includes(sel.state));
+          const laatste = eigen[eigen.length - 1];
+          this._regelingLog = { sinds, bericht: laatste?.message || null, wanneer: laatste ? ms(laatste.when) : null };
+        } catch (err) {
+          if (verbindingWeg(err)) return;
+          this._regelingLog = { sinds, bericht: null, wanneer: null };
+        }
+        veranderd = true;
+      }
+    } finally {
+      this._regelingBezig = false;
+    }
+    if (veranderd) this._achtergrondRender();
+  }
+
+  _weerEntiteit() {
+    const states = this._hass?.states || {};
+    if (states[REGELING.weer]) return REGELING.weer;
+    return Object.keys(states).find((id) => id.startsWith("weather.")) || null;
+  }
+
+  _regelingAutomatie() {
+    const states = this._hass?.states || {};
+    return Object.keys(states).find(
+      (id) => id.startsWith("automation.") && (states[id].attributes?.friendly_name || id).toLowerCase().includes(REGELING.naam),
+    ) || null;
   }
 
   // Laatste minuten van de energie-integraal, zodat de trend direct bekend is.
@@ -488,7 +574,8 @@ class WarmtepompPanel extends HTMLElement {
       this._ids = [...Object.values(EIGEN), ...Object.values(this._data?.entiteiten || {})];
       this._idsVoor = this._data;
     }
-    return this._ids.map((id) => states[id]?.last_updated || "").join("|");
+    const auto = this._regelingAutomatie();
+    return [...this._ids, auto].map((id) => (id ? states[id]?.last_updated || "" : "")).join("|");
   }
 
   // -- hulpjes --------------------------------------------------------------
@@ -558,6 +645,7 @@ class WarmtepompPanel extends HTMLElement {
         history.replaceState(null, "", `#${waarde}`);
         if (waarde === "instellingen") this._laadMeldingen().then(() => this._render());
         if (waarde === "grafieken") this._laadHistorie();
+        if (waarde === "status") this._laadRegeling();
         this._render();
         this._scroll.scrollTop = 0;
         break;
@@ -807,9 +895,130 @@ class WarmtepompPanel extends HTMLElement {
         ${this._integraalTegel()}
       </section>
 
+      ${this._regelingKaart()}
+
       ${this._legionellaKaart(true)}
 
       ${this._gegevensKaart()}`;
+  }
+
+  // Ruimteregeling: stand van de kamermodulatie en waarom, volgens de regels
+  // van de automatisering (REGELING).
+  _regelingKaart() {
+    const stand = this._rol("kamermodulatie");
+    if (stand === null) return "";
+    const R = REGELING;
+    const [standNaam, standKleur, standUitleg] = STANDEN[stand] || [stand, "var(--wp-onbekend)", ""];
+    const gem = this._rolGetal("buiten_gem");
+    const nu = Date.now();
+    const v = this._verwachting;
+    const komend = (v?.punten || []).filter((p) => p.t > nu - 3_600_000).slice(0, 24);
+    let min = null;
+    if (komend.length >= 12) for (const p of komend) if (!min || p.v < min.v) min = p;
+    const fcMin = min ? min.v : null;
+    const autoId = this._regelingAutomatie();
+    const autoAan = autoId ? this._waarde(autoId) === "on" : false;
+    const volgende = new Date(nu);
+    volgende.setMinutes(R.minuut, 0, 0);
+    if (volgende.getTime() <= nu) volgende.setHours(volgende.getHours() + 1);
+    const controle = `bij de volgende controle (${this._tijd(volgende.getTime())})`;
+    const c = (x) => graden(x, 1);
+
+    // Waarom deze stand, en wat er nodig is om om te schakelen.
+    let waarom = "";
+    let omslag = false;
+    if (gem === null) {
+      waarom = "Het 24-uursgemiddelde is niet bekend; de automatisering schakelt dan niet.";
+    } else if (stand === "modulating") {
+      const doorGem = gem > R.terugGem;
+      const doorVerw = gem > R.terugMinGem && fcMin !== null && fcMin > R.terugVerw;
+      if (doorGem || doorVerw) {
+        omslag = true;
+        waarom = doorGem
+          ? `Het 24-uursgemiddelde (${c(gem)}) is boven ${R.terugGem} °C, dus gaat hij ${controle} terug naar thermostaat.`
+          : `Het 24-uursgemiddelde (${c(gem)}) is boven ${R.terugMinGem} °C en de verwachting blijft boven ${R.terugVerw} °C (minimum ${c(fcMin)}), dus gaat hij ${controle} terug naar thermostaat.`;
+      } else if (gem <= R.terugMinGem) {
+        waarom = `Het blijft koud: het 24-uursgemiddelde (${c(gem)}) is niet boven ${R.terugMinGem} °C. Terug naar thermostaat zodra het gemiddelde boven ${R.terugGem} °C komt, of boven ${R.terugMinGem} °C met een verwachting die nergens onder ${R.terugVerw} °C komt.`;
+      } else if (fcMin === null) {
+        waarom = `Het 24-uursgemiddelde (${c(gem)}) is boven ${R.terugMinGem} °C, maar er is geen bruikbare verwachting. Dan geldt alleen de grens van ${R.terugGem} °C voor terug naar thermostaat.`;
+      } else {
+        waarom = `Het 24-uursgemiddelde (${c(gem)}) is boven ${R.terugMinGem} °C, maar de verwachting zakt tot ${c(fcMin)}${min ? ` (${this._tijd(min.t)})` : ""}. Terug naar thermostaat als het minimum boven ${R.terugVerw} °C blijft, of het gemiddelde boven ${R.terugGem} °C komt.`;
+      }
+    } else if (stand === "thermostat") {
+      const koud = gem < R.naarModGem;
+      const koudVerwacht = fcMin === null || fcMin < R.naarModVerw;
+      if (koud && koudVerwacht) {
+        omslag = true;
+        waarom = `Het 24-uursgemiddelde (${c(gem)}) is onder ${R.naarModGem} °C ${fcMin === null ? "en er is geen bruikbare verwachting" : `en de verwachting zakt tot ${c(fcMin)}`}, dus gaat hij ${controle} naar modulerend.`;
+      } else if (!koud) {
+        waarom = `Het 24-uursgemiddelde (${c(gem)}) is niet onder ${R.naarModGem} °C. Naar modulerend pas als het gemiddelde daaronder komt én de verwachting onder ${R.naarModVerw} °C zakt.`;
+      } else {
+        waarom = `Het 24-uursgemiddelde (${c(gem)}) is onder ${R.naarModGem} °C, maar de verwachting blijft boven ${R.naarModVerw} °C (minimum ${c(fcMin)}). De kou is dus voorbij; hij blijft op thermostaat.`;
+      }
+    } else {
+      waarom = "De automatisering schakelt alleen tussen thermostaat en modulerend; in deze stand doet ze niets.";
+    }
+    if (!autoId) {
+      waarom += " De automatisering is niet gevonden, dus dit is wat ze zou doen.";
+      omslag = false;
+    } else if (!autoAan) {
+      waarom = `De automatisering staat uit; de stand wordt niet automatisch aangepast. ${waarom.replace(controle, "bij de volgende controle")}`;
+      omslag = false;
+    }
+
+    const sel = this._st(this._extern("kamermodulatie"));
+    const sinds = ms(sel?.last_changed);
+    const log = this._regelingLog;
+    const laatsteRegel = log?.sinds === sinds && log.bericht
+      ? `<p class="sub">Laatste omschakeling ${this._moment(log.wanneer)}: ${esc(log.bericht)}</p>`
+      : "";
+
+    const B = this._grafiekBreedte;
+    const grafiek = komend.length >= 2
+      ? this._lijnGrafiek(B, [
+          { data: [{ t: komend[0].t, v: stand === "modulating" ? R.terugVerw : R.naarModVerw }], kleur: "var(--secondary-text-color)", as: "l", trap: true, streep: true, naam: "grens", dec: 0 },
+          { data: komend, kleur: "var(--wp-koel)", as: "l", naam: "verwacht", dec: 1 },
+        ], {
+          van: komend[0].t,
+          tot: komend[komend.length - 1].t,
+          eenheidL: "°",
+          tipEenheid: " °C",
+          label: "Verwachte buitentemperatuur komende 24 uur",
+          tip: "verwachting",
+        })
+      : `<p class="sub">${v?.fout ? `Weersverwachting ophalen mislukt: ${esc(v.fout)}` : v ? "Geen weersverwachting beschikbaar." : "Weersverwachting laden…"}</p>`;
+    const grensTekst = stand === "modulating"
+      ? `terug naar thermostaat als alles boven ${R.terugVerw} °C blijft`
+      : `naar modulerend als het minimum onder ${R.naarModVerw} °C komt`;
+
+    return `<h2 class="tussenkop">Ruimteregeling</h2>
+      <section class="kaart">
+        <div class="rij">
+          <span class="pil" style="--kleur:${standKleur}">${esc(standNaam)}</span>
+          <span>
+            ${omslag ? '<span class="chip waarschuwing">schakelt om</span>' : ""}
+            ${autoId && !autoAan ? '<span class="chip waarschuwing">automatisering uit</span>' : ""}
+            ${Number.isFinite(sinds) ? `<span class="chip">sinds ${esc(this._moment(sinds))}</span>` : ""}
+          </span>
+        </div>
+        ${standUitleg ? `<p class="sub">${esc(standNaam)}: ${esc(standUitleg)}.</p>` : ""}
+        <p class="reden">${esc(waarom)}</p>
+        <dl class="cijfers">
+          <div><dt>24-uursgemiddelde</dt><dd>${graden(gem)}</dd><dd class="sub">naar modulerend &lt; ${R.naarModGem} °C · terug &gt; ${R.terugGem} °C</dd></div>
+          <div><dt>Verwacht minimum 24 uur</dt><dd>${fcMin === null ? "–" : graden(fcMin)}</dd><dd class="sub">${min ? esc(this._moment(min.t)) : "geen bruikbare verwachting"}</dd></div>
+          <div><dt>Volgende controle</dt><dd>${autoAan ? this._tijd(volgende.getTime()) : "–"}</dd><dd class="sub">${autoAan ? (R.minuut === 0 ? "elk heel uur" : `elk uur om :${String(R.minuut).padStart(2, "0")}`) : "automatisering uit"}</dd></div>
+        </dl>
+        <div class="grafiek">${grafiek}</div>
+        ${komend.length >= 2 ? `<div class="legenda">
+          <span><i style="background:var(--wp-koel)"></i>verwachte buitentemperatuur</span>
+          <span><i class="lijn streep" style="border-color:var(--secondary-text-color)"></i>${esc(grensTekst)}</span>
+        </div>` : ""}
+        ${laatsteRegel}
+      </section>`;
+  }
+
+  _moment(t) {
+    return this._tijd(t, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   }
 
   // Instellingen van de warmtepomp zelf (alleen-lezen).
@@ -1095,8 +1304,8 @@ class WarmtepompPanel extends HTMLElement {
     const H = W < 500 ? 180 : 220;
     const heeftR = reeksen.some((r) => r.as === "r" && r.data.length);
     const m = { l: 36, r: heeftR ? 36 : 12, t: 12, b: 24 };
-    const t0 = h.van;
-    const t1 = h.tot;
+    const t0 = opties.van ?? h.van;
+    const t1 = opties.tot ?? h.tot;
     const xt = (t) => m.l + ((Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0)) * (W - m.l - m.r);
     const schaal = (as) => {
       const waarden = reeksen.filter((r) => r.as === as).flatMap((r) => r.data.filter((p) => p.t >= t0 - 3_600_000).map((p) => p.v));
@@ -1728,6 +1937,10 @@ const CSS = `
   .dagen button.actief { background: var(--wp-groen); border-color: var(--wp-groen); color: #fff; }
   .dagen button:disabled { opacity: .5; }
 
+  .cijfers { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 16px; margin: 12px 0 4px; }
+  .cijfers dt { font-size: 12px; color: var(--secondary-text-color); }
+  .cijfers dd { margin: 2px 0 0; font-size: 18px; font-weight: 500; }
+  .cijfers dd.sub { font-size: 12px; font-weight: 400; }
   .gegevens { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; font-size: 14px; }
   .gegevens dt { color: var(--secondary-text-color); }
   .gegevens dd { margin: 0; text-align: right; }
