@@ -27,6 +27,8 @@ const BEREIKEN = [
 ];
 const VERVERS_MS = 60_000;
 const HISTORIE_MS = 5 * 60_000;
+// Lijngrafieken: hooguit twee punten (laagste en hoogste) per zoveel pixels.
+const DUN_PX = 3;
 // Schaal van de boilermeter (°C).
 const BOILER_MIN = 20;
 const BOILER_MAX = 70;
@@ -1290,7 +1292,7 @@ class WarmtepompPanel extends HTMLElement {
         <div class="grafiek">${!integraal.length ? '<p class="sub">Geen gegevens in deze periode.</p>' : this._lijnGrafiek(B, [
           { data: start, kleur: "var(--wp-doel)", as: "l", trap: true, streep: true, naam: "start", dec: 0 },
           { data: [{ t: h.van, v: INTEGRAAL_STOP }], kleur: "var(--secondary-text-color)", as: "l", trap: true, streep: true, naam: "stop", dec: 0 },
-          { data: integraal, kleur: "var(--wp-net)", as: "l", trap: true, naam: "integraal", dec: 0 },
+          { data: integraal, kleur: "var(--wp-net)", as: "l", naam: "integraal", dec: 0 },
         ], { eenheidL: "", tipEenheid: ` ${eenheid}`, label: "Energie-integraal met start- en stopgrens van de compressor", tip: "integraal" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-net)"></i>integraal (${esc(eenheid)})</span>
@@ -1347,10 +1349,38 @@ class WarmtepompPanel extends HTMLElement {
         }
       }
     }
+    // Meer metingen dan pixels: per kolom van DUN_PX pixels alleen het laagste
+    // en hoogste punt (in tijdvolgorde), zodat pieken en dalen blijven. Trappen niet:
+    // die springen echt van waarde naar waarde. De tooltip gebruikt alles.
+    const dun = (data) => {
+      const uit = [];
+      let kolom = null;
+      let lo = null;
+      let hi = null;
+      const sluit = () => {
+        if (!lo) return;
+        if (lo === hi) uit.push(lo);
+        else if (lo.t <= hi.t) uit.push(lo, hi);
+        else uit.push(hi, lo);
+      };
+      for (const p of data) {
+        const k = Math.floor(xt(p.t) / DUN_PX);
+        if (k !== kolom) {
+          sluit();
+          kolom = k;
+          lo = hi = p;
+          continue;
+        }
+        if (p.v < lo.v) lo = p;
+        if (p.v > hi.v) hi = p;
+      }
+      sluit();
+      return uit;
+    };
     for (const r of reeksen) {
       if (!r.data.length || !assen[r.as]) continue;
       // Laatste waarde doortrekken tot nu.
-      const punten = [...r.data, { t: t1, v: r.data[r.data.length - 1].v }];
+      const punten = [...(r.trap ? r.data : dun(r.data)), { t: t1, v: r.data[r.data.length - 1].v }];
       let pad = "";
       punten.forEach((p, i) => {
         const xx = xt(p.t).toFixed(1);
