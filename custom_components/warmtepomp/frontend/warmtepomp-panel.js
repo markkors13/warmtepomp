@@ -504,18 +504,22 @@ class WarmtepompPanel extends HTMLElement {
     } catch (err) {
       if (!verbindingWeg(err)) this._historieFout = foutTekst(err);
     }
-    await this._laadVerbruik();
+    // Grafieken meteen tonen; de dagstatistieken (onderaan) komen erna, tegelijk.
+    this._statistiekBezig = true;
+    this._achtergrondRender();
+    const begin = new Date();
+    begin.setHours(0, 0, 0, 0);
+    begin.setDate(begin.getDate() - 13);
+    await Promise.all([this._laadVerbruik(begin), this._laadGraaddag(begin)]);
+    this._statistiekBezig = false;
     this._historieBezig = false;
     this._achtergrondRender();
   }
 
   // Verbruik per dag (14 dagen) uit de langetermijnstatistieken.
-  async _laadVerbruik() {
+  async _laadVerbruik(begin) {
     const ids = ["energie_verwarming", "energie_warm_water", "energie_koelen"].map((rol) => this._extern(rol)).filter(Boolean);
     if (!ids.length) return;
-    const begin = new Date();
-    begin.setHours(0, 0, 0, 0);
-    begin.setDate(begin.getDate() - 13);
     try {
       const ruw = await this._hass.callWS({
         type: "recorder/statistics_during_period",
@@ -528,7 +532,6 @@ class WarmtepompPanel extends HTMLElement {
     } catch (err) {
       if (!verbindingWeg(err)) this._historieFout = foutTekst(err);
     }
-    await this._laadGraaddag(begin);
   }
 
   // kWh per graaddag: daggemiddelde uit de langetermijnstatistieken.
@@ -1227,6 +1230,7 @@ class WarmtepompPanel extends HTMLElement {
   // Staven: gemiddelde kWh per graaddag per dag (14 dagen).
   _graaddagGrafiek(breedte) {
     const lijst = this._graaddag || [];
+    if (!lijst.length && this._statistiekBezig) return '<p class="sub">Laden…</p>';
     if (!lijst.length) return '<p class="sub">Nog geen graaddagwaarden.</p>';
     const W = Math.max(280, Math.round(breedte));
     const H = 170;
@@ -1547,6 +1551,7 @@ class WarmtepompPanel extends HTMLElement {
   // Gestapelde staven: kWh per dag voor verwarming, warm water en koelen.
   _verbruikGrafiek(breedte) {
     const v = this._verbruik;
+    if (!v && this._statistiekBezig) return '<p class="sub">Laden…</p>';
     if (!v) return '<p class="sub">Geen verbruiksstatistieken.</p>';
     const soorten = [
       ["energie_verwarming", "var(--wp-warm)"],
