@@ -87,7 +87,7 @@ STANDAARD_ENTITEITEN: dict[str, str] = {
     CONF_AANVOER_WENS: "sensor.ebusd_ctlv_ebusd_ctlv_hc1actualflowtempdesired_tempv",
     CONF_RETOUR: "sensor.ebusd_hmu00_ebusd_hmu00_returntemp_temps2",
     CONF_DELTA_T: "sensor.delta_t",
-    CONF_VERMOGEN: "sensor.ebusd_hmu00_ebusd_hmu00_currentconsumedpower",
+    CONF_VERMOGEN: "sensor.ebusd_hmu00_rundataelectricpowerconsumption",
     CONF_OPBRENGST: "sensor.ebusd_hmu00_ebusd_hmu00_currentyieldpower",
     CONF_COMPRESSOR: "sensor.ebusd_hmu00_ebusd_hmu00_compressorspeedsensor",
     CONF_INTEGRAAL: "sensor.ebusd_hmu00_ebusd_hmu00_energyintegral_integral",

@@ -119,6 +119,13 @@ const fmt = (waarde, decimalen = 0) => {
   if (n === null) return "–";
   return n.toLocaleString("nl-NL", { minimumFractionDigits: decimalen, maximumFractionDigits: decimalen });
 };
+// Vermogen in W: onder 1000 W in watt, daarboven in kW.
+const vermogenTekst = (w, decimalen = 2) =>
+  w === null || w === undefined || !Number.isFinite(Number(w))
+    ? "–"
+    : Math.round(Math.abs(w)) < 1000
+      ? `${fmt(w, 0)} W`
+      : `${fmt(w / 1000, decimalen)} kW`;
 const graden = (waarde, decimalen = 1) => (getal(waarde) === null ? "–" : `${fmt(waarde, decimalen)} °C`);
 
 // Werk `oud` bij naar `nieuw` zonder bestaande elementen te vervangen: alleen
@@ -861,7 +868,7 @@ class WarmtepompPanel extends HTMLElement {
 
     const reden = [
       detail ? detail.charAt(0).toUpperCase() + detail.slice(1) : "",
-      draait ? `${fmt(vermogen / 1000, 1)} kW opgenomen` : "",
+      draait ? `${vermogenTekst(vermogen, 1)} opgenomen` : "",
       draait && opbrengstKw !== null ? `${fmt(opbrengstKw, 1)} kW warmte` : "",
     ].filter(Boolean).join(" · ");
 
@@ -892,7 +899,7 @@ class WarmtepompPanel extends HTMLElement {
       <section class="raster">
         ${this._tegel("Aanvoer", graden(aanvoer), aanvoerWens ? `wens ${graden(aanvoerWens)}` : "", "var(--wp-warm)")}
         ${this._tegel("Retour", graden(retour), deltaT === null ? "" : `ΔT ${fmt(deltaT, 1)} °C`)}
-        ${this._tegel("Vermogen", vermogen === null ? "–" : `${fmt(vermogen / 1000, 2)} kW`, prijs !== null && vermogen !== null ? `€ ${fmt((vermogen / 1000) * prijs, 2)} per uur` : "")}
+        ${this._tegel("Vermogen", vermogenTekst(vermogen), prijs !== null && vermogen !== null ? `€ ${fmt((vermogen / 1000) * prijs, 2)} per uur` : "")}
         ${this._tegel("COP nu", copNu === null ? "–" : fmt(copNu, 1), this._copMaand())}
         ${this._tegel("Compressor", compressor === null ? "–" : fmt(compressor), "toerental")}
         ${this._tegel("Doorstroming", this._metEenheid("doorstroming", 0), "")}
