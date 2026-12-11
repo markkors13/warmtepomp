@@ -690,6 +690,13 @@ class WarmtepompPanel extends HTMLElement {
     return getal(this._rol(rol));
   }
 
+  // Vermogen in W, ook als de sensor in kW rapporteert.
+  _watt(rol) {
+    const n = this._rolGetal(rol);
+    if (n === null) return null;
+    return this._st(this._extern(rol))?.attributes?.unit_of_measurement === "kW" ? n * 1000 : n;
+  }
+
   get _tz() {
     return this._hass?.config?.time_zone;
   }
@@ -936,7 +943,7 @@ class WarmtepompPanel extends HTMLElement {
     const status = this._rol("status");
     const [soort, detail] = soortVan(status);
     const [soortNaam, soortKleur] = SOORTEN[soort];
-    const vermogen = this._rolGetal("vermogen");
+    const vermogen = this._watt("vermogen");
     const opbrengstKw = this._rolGetal("opbrengst");
     // Eigen meting (doorstroming × ΔT); anders Vaillants omgevingswarmte + stroom.
     const warmteEigen = getal(this._waarde(EIGEN.warmte));
@@ -1248,13 +1255,14 @@ class WarmtepompPanel extends HTMLElement {
     };
     // Opbrengst staat in kW, opgenomen vermogen in W.
     const opbrengstSchaal = this._st(this._extern("opbrengst"))?.attributes?.unit_of_measurement === "W" ? 0.001 : 1;
-    const vermogenSchaal = this._st(this._extern("vermogen"))?.attributes?.unit_of_measurement === "kW" ? 1 : 0.001;
     // Eigen warmtemeting; voor de periode zonder: Vaillants opbrengst + stroom.
     const eigen = (h.reeksen[EIGEN.warmte] || [])
       .map((p) => ({ t: p.t, v: getal(p.s) === null ? null : getal(p.s) / 1000 }))
       .filter((p) => p.v !== null);
     const sindsEigen = eigen.length ? eigen[0].t : Infinity;
-    const vermogenNu = reeks("vermogen", vermogenSchaal);
+    // In kW. De eenheid kan in de geschiedenis wisselen (W ↔ kW); een
+    // warmtepomp neemt nooit 10 kW op, dus vanaf 10 is het W.
+    const vermogenNu = reeks("vermogen").map((p) => ({ t: p.t, v: p.v >= 10 ? p.v / 1000 : p.v }));
     const vermogenOp = (t) => {
       let v = null;
       for (const p of vermogenNu) {
@@ -1312,7 +1320,7 @@ class WarmtepompPanel extends HTMLElement {
       <section class="kaart">
         <h2>Vermogen</h2>
         <div class="grafiek">${this._lijnGrafiek(B, [
-          { data: reeks("vermogen", vermogenSchaal), kleur: "var(--wp-net)", as: "l", trap: true, vlak: true, naam: "opgenomen", dec: 2 },
+          { data: vermogenNu, kleur: "var(--wp-net)", as: "l", trap: true, vlak: true, naam: "opgenomen", dec: 2 },
           { data: warmteReeks, kleur: "var(--wp-warm)", as: "l", trap: true, naam: "warmte", dec: 2 },
         ], { eenheidL: " kW", minL: 0, label: "Opgenomen vermogen en warmteopbrengst", tip: "vermogen" })}</div>
         <div class="legenda">
