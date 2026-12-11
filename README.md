@@ -46,3 +46,7 @@ python -m pytest -q tests
 
 `test_beheer.py` heeft het pakket `homeassistant` nodig (geen draaiende
 instantie).
+
+## Licentie
+
+[PolyForm Noncommercial 1.0.0](LICENSE): vrij te gebruiken, aan te passen en te delen voor privé- en ander niet-commercieel gebruik. Commercieel gebruik is niet toegestaan.
