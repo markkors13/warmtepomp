@@ -16,6 +16,7 @@ from homeassistant.loader import async_get_integration
 
 from .beheer import LegionellaBeheer, WarmtepompConfigEntry
 from .const import DOMAIN, PANEEL_COMPONENT, PANEEL_STATISCH, PANEEL_URL
+from .warmteteller import WarmteTeller
 from .websocket import async_registreer as async_registreer_websocket
 
 PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
@@ -59,14 +60,18 @@ async def _async_registreer_paneel(hass: HomeAssistant) -> None:
 async def async_setup_entry(hass: HomeAssistant, entry: WarmtepompConfigEntry) -> bool:
     beheer = LegionellaBeheer(hass, entry)
     await beheer.async_laad()
+    beheer.warmte = WarmteTeller(hass, entry)
+    await beheer.warmte.async_laad()
     entry.runtime_data = beheer
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     beheer.async_start()
+    beheer.warmte.async_start()
     await _async_registreer_paneel(hass)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: WarmtepompConfigEntry) -> bool:
     entry.runtime_data.async_stop()
+    await entry.runtime_data.warmte.async_stop()
     frontend.async_remove_panel(hass, PANEEL_URL, warn_if_unknown=False)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

@@ -133,3 +133,5 @@ PANEEL_STATISCH = "/warmtepomp_static"
 
 # Signaal voor entiteiten als de legionella-toestand verandert.
 SIGNAAL_BIJGEWERKT = f"{DOMAIN}_bijgewerkt"
+# Signaal voor de warmte- en stroomtellers (eens per halve minuut).
+SIGNAAL_WARMTE = f"{DOMAIN}_warmte"

@@ -87,6 +87,8 @@ class LegionellaBeheer:
         # Pushmeldingen per telefoon: {dienst: {"aan", "soorten"}}.
         self.meldingen: dict[str, dict[str, Any]] = {}
         self._timer: CALLBACK_TYPE | None = None
+        # Warmte- en stroomtellers (WarmteTeller); gezet in async_setup_entry.
+        self.warmte: Any = None
         self._ontkoppel: list[Callable[[], None]] = []
 
     # -- opslag ---------------------------------------------------------------

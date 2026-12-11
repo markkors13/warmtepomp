@@ -10,7 +10,22 @@
 const EIGEN = {
   lopend: "binary_sensor.warmtepomp_legionellarun",
   volgende: "sensor.warmtepomp_volgende_legionellarun",
+  // Eigen warmtemeting: doorstroming × ΔT.
+  warmte: "sensor.warmtepomp_warmtevermogen",
 };
+// Tellers (kWh) voor de COP per periode.
+const COP_TELLERS = {
+  verwarming: ["sensor.warmtepomp_warmte_verwarming", "sensor.warmtepomp_stroom_verwarming"],
+  warm_water: ["sensor.warmtepomp_warmte_warm_water", "sensor.warmtepomp_stroom_warm_water"],
+};
+// COP per dag, week of maand: [id, naam, periode in de statistieken, aantal].
+const COP_PERIODES = [
+  ["dag", "Dag", "day", 30],
+  ["week", "Week", "week", 26],
+  ["maand", "Maand", "month", 24],
+];
+// Minder stroom dan dit in een periode: geen COP (te onnauwkeurig).
+const COP_MIN_KWH = 0.2;
 const DAGEN = ["ma", "di", "wo", "do", "vr", "za", "zo"];
 // Standaard voor een nieuwe run: zondag 16:00–17:30, 65 °C.
 const NIEUWE_RUN = { dagen: [6], start: "16:00", einde: "17:30", temperatuur: 65, actief: true };
@@ -201,6 +216,9 @@ class WarmtepompPanel extends HTMLElement {
     this._uitgesteld = false;
     this._grafiekBreedte = 340;
     this._bereik = "24";
+    this._copPeriode = COP_PERIODES.some(([id]) => id === localStorage.getItem("warmtepomp-copperiode"))
+      ? localStorage.getItem("warmtepomp-copperiode")
+      : "dag";
     this._historie = null;
     this._historieFout = null;
     this._verbruik = null;
@@ -488,7 +506,7 @@ class WarmtepompPanel extends HTMLElement {
     const nu = Date.now();
     if (!forceer && this._historie?.bereik === this._bereik && nu - this._historie.geladen < HISTORIE_MS) return;
     const rollen = ["binnen", "buiten", "boiler", "boiler_doel", "aanvoer", "aanvoer_wens", "retour", "vermogen", "opbrengst", "integraal", "integraal_start", "status"];
-    const ids = [...new Set(rollen.map((rol) => this._extern(rol)).filter(Boolean))];
+    const ids = [...new Set([...rollen.map((rol) => this._extern(rol)), EIGEN.warmte].filter(Boolean))];
     if (!ids.length) return;
     this._historieBezig = true;
     const van = nu - Number(this._bereik) * 3_600_000;
@@ -519,7 +537,7 @@ class WarmtepompPanel extends HTMLElement {
     const begin = new Date();
     begin.setHours(0, 0, 0, 0);
     begin.setDate(begin.getDate() - 13);
-    await Promise.all([this._laadVerbruik(begin), this._laadGraaddag(begin)]);
+    await Promise.all([this._laadVerbruik(begin), this._laadGraaddag(begin), this._laadCop()]);
     this._statistiekBezig = false;
     this._historieBezig = false;
     this._achtergrondRender();
@@ -541,6 +559,64 @@ class WarmtepompPanel extends HTMLElement {
     } catch (err) {
       if (!verbindingWeg(err)) this._historieFout = foutTekst(err);
     }
+  }
+
+  // COP per dag, week of maand: Σ warmte ÷ Σ stroom uit de langetermijnstatistieken.
+  async _laadCop() {
+    const [id, , periode, aantal] = COP_PERIODES.find(([p]) => p === this._copPeriode) || COP_PERIODES[0];
+    const begin = new Date();
+    begin.setHours(0, 0, 0, 0);
+    if (id === "dag") begin.setDate(begin.getDate() - (aantal - 1));
+    if (id === "week") begin.setDate(begin.getDate() - ((begin.getDay() + 6) % 7) - 7 * (aantal - 1));
+    if (id === "maand") begin.setMonth(begin.getMonth() - (aantal - 1), 1);
+    try {
+      const ruw = await this._hass.callWS({
+        type: "recorder/statistics_during_period",
+        start_time: begin.toISOString(),
+        statistic_ids: Object.values(COP_TELLERS).flat(),
+        period: periode,
+        types: ["change"],
+      });
+      this._cop = { periode: id, reeksen: ruw || {} };
+    } catch (err) {
+      if (!verbindingWeg(err)) this._historieFout = foutTekst(err);
+    }
+  }
+
+  // Per periode: warmte en stroom per soort, en de COP daarvan.
+  _copLijst() {
+    const c = this._cop;
+    if (!c) return [];
+    const perStart = new Map();
+    for (const [soort, [warmteId, stroomId]] of Object.entries(COP_TELLERS)) {
+      for (const [id, veld] of [[warmteId, "warmte"], [stroomId, "stroom"]]) {
+        for (const rij of c.reeksen[id] || []) {
+          const start = ms(rij.start);
+          const v = getal(rij.change);
+          if (!Number.isFinite(start) || v === null) continue;
+          const item = perStart.get(start) || { start, warmte: {}, stroom: {} };
+          item[veld][soort] = v;
+          perStart.set(start, item);
+        }
+      }
+    }
+    const cop = (w, e) => (e >= COP_MIN_KWH && w !== undefined ? w / e : null);
+    return [...perStart.values()]
+      .sort((a, b) => a.start - b.start)
+      .map((p) => {
+        const warmte = Object.values(p.warmte).reduce((a, b) => a + b, 0);
+        const stroom = Object.values(p.stroom).reduce((a, b) => a + b, 0);
+        return {
+          ...p,
+          cop: {
+            verwarming: cop(p.warmte.verwarming, p.stroom.verwarming ?? 0),
+            warm_water: cop(p.warmte.warm_water, p.stroom.warm_water ?? 0),
+            totaal: cop(warmte, stroom),
+          },
+          totaal: { warmte, stroom },
+        };
+      })
+      .filter((p) => p.totaal.stroom > 0);
   }
 
   // kWh per graaddag: daggemiddelde uit de langetermijnstatistieken.
@@ -660,6 +736,12 @@ class WarmtepompPanel extends HTMLElement {
         if (waarde === "status") this._laadRegeling();
         this._render();
         this._scroll.scrollTop = 0;
+        break;
+      case "copperiode":
+        this._copPeriode = waarde;
+        localStorage.setItem("warmtepomp-copperiode", waarde);
+        this._render();
+        this._laadCop().then(() => this._render());
         break;
       case "bereik":
         this._bereik = waarde;
@@ -856,20 +938,23 @@ class WarmtepompPanel extends HTMLElement {
     const [soortNaam, soortKleur] = SOORTEN[soort];
     const vermogen = this._rolGetal("vermogen");
     const opbrengstKw = this._rolGetal("opbrengst");
+    // Eigen meting (doorstroming × ΔT); anders Vaillants omgevingswarmte + stroom.
+    const warmteEigen = getal(this._waarde(EIGEN.warmte));
     const compressor = this._rolGetal("compressor");
     const aanvoer = this._rolGetal("aanvoer");
     const aanvoerWens = this._rolGetal("aanvoer_wens");
     const retour = this._rolGetal("retour");
     const deltaT = this._rolGetal("delta_t") ?? (aanvoer !== null && retour !== null ? aanvoer - retour : null);
     const prijs = this._rolGetal("stroomprijs");
-    const draait = vermogen !== null && vermogen > 50;
-    const copNu = draait && opbrengstKw !== null ? (opbrengstKw * 1000) / vermogen : null;
+    const draait = compressor !== null ? compressor > 0 : vermogen !== null && vermogen > 100;
+    const warmteW = warmteEigen ?? (opbrengstKw !== null && vermogen !== null ? opbrengstKw * 1000 + vermogen : null);
+    const copNu = draait && warmteW !== null && vermogen > 0 ? warmteW / vermogen : null;
     const lopend = this._data.lopend;
 
     const reden = [
       detail ? detail.charAt(0).toUpperCase() + detail.slice(1) : "",
       draait ? `${vermogenTekst(vermogen, 1)} opgenomen` : "",
-      draait && opbrengstKw !== null ? `${fmt(opbrengstKw, 1)} kW warmte` : "",
+      draait && warmteW !== null ? `${vermogenTekst(warmteW, 1)} warmte` : "",
     ].filter(Boolean).join(" · ");
 
     const vochtRegel = vocht === null ? "" : `<div class="sub">Luchtvochtigheid ${fmt(vocht)}%${dauw === null ? "" : ` · dauwpunt ${graden(dauw)}`}</div>`;
@@ -1060,6 +1145,13 @@ class WarmtepompPanel extends HTMLElement {
   }
 
   _copMaand() {
+    // Eigen COP van vandaag, als de dagstatistieken er al zijn.
+    if (this._cop?.periode === "dag") {
+      const vandaag = new Date();
+      vandaag.setHours(0, 0, 0, 0);
+      const p = this._copLijst().find((q) => q.start === vandaag.getTime());
+      if (p?.cop.totaal != null) return `vandaag ${fmt(p.cop.totaal, 1)}`;
+    }
     const verw = this._rolGetal("cop_verwarming");
     const ww = this._rolGetal("cop_warm_water");
     const delen = [verw === null ? "" : `verw. ${fmt(verw, 1)}`, ww === null ? "" : `ww ${fmt(ww, 1)}`].filter(Boolean);
@@ -1157,6 +1249,26 @@ class WarmtepompPanel extends HTMLElement {
     // Opbrengst staat in kW, opgenomen vermogen in W.
     const opbrengstSchaal = this._st(this._extern("opbrengst"))?.attributes?.unit_of_measurement === "W" ? 0.001 : 1;
     const vermogenSchaal = this._st(this._extern("vermogen"))?.attributes?.unit_of_measurement === "kW" ? 1 : 0.001;
+    // Eigen warmtemeting; voor de periode zonder: Vaillants opbrengst + stroom.
+    const eigen = (h.reeksen[EIGEN.warmte] || [])
+      .map((p) => ({ t: p.t, v: getal(p.s) === null ? null : getal(p.s) / 1000 }))
+      .filter((p) => p.v !== null);
+    const sindsEigen = eigen.length ? eigen[0].t : Infinity;
+    const vermogenNu = reeks("vermogen", vermogenSchaal);
+    const vermogenOp = (t) => {
+      let v = null;
+      for (const p of vermogenNu) {
+        if (p.t > t) break;
+        v = p.v;
+      }
+      return v;
+    };
+    const warmteReeks = [
+      ...reeks("opbrengst", opbrengstSchaal)
+        .filter((p) => p.t < sindsEigen)
+        .map((p) => ({ t: p.t, v: p.v + (p.v > 0 ? vermogenOp(p.t) ?? 0 : 0) })),
+      ...eigen,
+    ];
 
     return `${segment}${fout}
       <section class="kaart">
@@ -1201,7 +1313,7 @@ class WarmtepompPanel extends HTMLElement {
         <h2>Vermogen</h2>
         <div class="grafiek">${this._lijnGrafiek(B, [
           { data: reeks("vermogen", vermogenSchaal), kleur: "var(--wp-net)", as: "l", trap: true, vlak: true, naam: "opgenomen", dec: 2 },
-          { data: reeks("opbrengst", opbrengstSchaal), kleur: "var(--wp-warm)", as: "l", trap: true, naam: "warmte", dec: 2 },
+          { data: warmteReeks, kleur: "var(--wp-warm)", as: "l", trap: true, naam: "warmte", dec: 2 },
         ], { eenheidL: " kW", minL: 0, label: "Opgenomen vermogen en warmteopbrengst", tip: "vermogen" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-net)"></i>opgenomen</span>
@@ -1227,13 +1339,95 @@ class WarmtepompPanel extends HTMLElement {
           <span><i style="background:var(--wp-water)"></i>warm water</span>
           <span><i style="background:var(--wp-koel)"></i>koelen</span>
         </div>
-      </section>${this._extern("graaddag") ? `
+      </section>
+
+      ${this._copKaart(B)}${this._extern("graaddag") ? `
 
       <section class="kaart">
         <h2>Verwarming kWh per graaddag</h2>
         <div class="grafiek">${this._graaddagGrafiek(B)}</div>
         <p class="sub">Daggemiddelde. Alleen op dagen met een 24-uursgemiddelde buiten onder 14 °C.</p>
       </section>` : ""}`;
+  }
+
+  _copKaart(B) {
+    const segment = `<div class="segment drie" role="radiogroup" aria-label="COP per">${COP_PERIODES.map(
+      ([id, naam]) => `<button class="${id === this._copPeriode ? "actief" : ""}" data-actie="copperiode" data-waarde="${id}" role="radio" aria-checked="${id === this._copPeriode}">${naam}</button>`,
+    ).join("")}</div>`;
+    return `<section class="kaart">
+        <div class="kop-rij"><h2>COP</h2>${segment}</div>
+        <div class="grafiek">${this._copGrafiek(B)}</div>
+        <div class="legenda">
+          <span><i style="background:var(--wp-warm)"></i>verwarming</span>
+          <span><i style="background:var(--wp-water)"></i>warm water</span>
+          <span><i class="lijn" style="border-color:var(--primary-text-color)"></i>samen</span>
+        </div>
+        <p class="sub">Warmte uit doorstroming × ΔT, gedeeld door de opgenomen stroom, opgeteld per periode. Stand-by telt mee als stroom.</p>
+      </section>`;
+  }
+
+  // Staven per periode: COP verwarming en warm water naast elkaar, streep = samen.
+  _copGrafiek(breedte) {
+    if (!this._cop && this._statistiekBezig) return '<p class="sub">Laden…</p>';
+    if (this._cop && this._cop.periode !== this._copPeriode) return '<p class="sub">Laden…</p>';
+    const lijst = this._copLijst();
+    if (!lijst.length) return '<p class="sub">Nog geen gegevens. De tellers lopen sinds versie 0.2.0; na het eerste uur verschijnt hier de eerste staaf.</p>';
+    const W = Math.max(280, Math.round(breedte));
+    const H = 190;
+    const m = { l: 28, r: 8, t: 18, b: 22 };
+    const waarden = lijst.flatMap((p) => Object.values(p.cop)).filter((v) => v !== null);
+    const max = Math.max(4, Math.ceil(Math.max(...waarden)));
+    const y = (v) => H - m.b - (Math.max(0, v) / max) * (H - m.t - m.b);
+    const kolom = (W - m.l - m.r) / lijst.length;
+    const balk = Math.max(2, Math.min(18, (kolom * 0.7) / 2));
+    const periode = this._copPeriode;
+    const label = (t) => {
+      const d = new Date(t);
+      if (periode === "maand") return d.toLocaleString("nl-NL", { timeZone: this._tz, month: "short" }).replace(".", "");
+      if (periode === "week") return `${d.getDate()}/${d.getMonth() + 1}`;
+      return d.toLocaleString("nl-NL", { timeZone: this._tz, day: "numeric" });
+    };
+    const delen = [];
+    for (let v = 0; v <= max; v += max > 6 ? 2 : 1) {
+      delen.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" class="raster-lijn"/>`);
+      delen.push(`<text x="${m.l - 5}" y="${y(v) + 4}" class="as as-l">${v}</text>`);
+    }
+    const elke = Math.max(1, Math.ceil(36 / kolom));
+    lijst.forEach((p, i) => {
+      const midden = m.l + (i + 0.5) * kolom;
+      [["verwarming", "var(--wp-warm)", -balk], ["warm_water", "var(--wp-water)", 0]].forEach(([soort, kleur, dx]) => {
+        const v = p.cop[soort];
+        if (v === null) return;
+        delen.push(`<rect x="${midden + dx}" y="${y(v)}" width="${balk}" height="${Math.max(1, H - m.b - y(v))}" style="fill:${kleur}"/>`);
+      });
+      if (p.cop.totaal !== null) {
+        const yy = y(p.cop.totaal);
+        delen.push(`<line x1="${midden - balk - 2}" x2="${midden + balk + 2}" y1="${yy}" y2="${yy}" style="stroke:var(--primary-text-color);stroke-width:2"/>`);
+      }
+      if ((lijst.length - 1 - i) % elke === 0) {
+        delen.push(`<text x="${midden}" y="${H - 6}" class="as as-m">${esc(label(p.start))}</text>`);
+      }
+    });
+    const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="COP per ${periode}, verwarming en warm water">${delen.join("")}</svg>`;
+    const kop = (t) => {
+      if (periode === "maand") return this._tijd(t, { month: "long", year: "numeric" });
+      if (periode === "week") return `week van ${this._tijd(t, { day: "numeric", month: "short" })}`;
+      return this._tijd(t, { weekday: "short", day: "numeric", month: "short" });
+    };
+    const namen = { verwarming: ["verwarming", "var(--wp-warm)"], warm_water: ["warm water", "var(--wp-water)"] };
+    return this._tipVak("cop", W, svg, (x) => {
+      const p = lijst[Math.floor((x - m.l) / kolom)];
+      if (!p) return null;
+      const regels = Object.entries(namen)
+        .filter(([soort]) => (p.stroom[soort] ?? 0) > 0)
+        .map(([soort, [naam, kleur]]) => `<div class="waarde"><i style="background:${kleur}"></i>${naam}<b>${p.cop[soort] === null ? "–" : fmt(p.cop[soort], 1)}</b></div>
+          <div class="bron">${fmt(p.warmte[soort] ?? 0, 1)} kWh warmte uit ${fmt(p.stroom[soort], 1)} kWh stroom</div>`);
+      return {
+        html: `<div class="kopregel">${esc(kop(p.start))}</div>${regels.join("")}
+          <div class="waarde totaal">samen<b>${p.cop.totaal === null ? "–" : fmt(p.cop.totaal, 1)}</b></div>`,
+        boven: m.t,
+      };
+    });
   }
 
   // Staven: gemiddelde kWh per graaddag per dag (14 dagen).
@@ -1969,6 +2163,9 @@ const CSS = `
   output { color: var(--primary-text-color); font-weight: 500; }
   .segment { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--wp-rand); border-radius: 22px; overflow: hidden; }
   .segment.vier { grid-template-columns: repeat(4, 1fr); background: var(--wp-kaart); }
+  .segment.drie { grid-template-columns: repeat(3, 1fr); width: 190px; }
+  .kop-rij { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+  .kop-rij h2 { margin: 0; }
   .segment button { min-height: 40px; border: none; background: transparent; color: var(--primary-text-color); font: inherit; font-size: 14px; cursor: pointer; padding: 0 4px; }
   .segment button.actief { background: var(--wp-groen); color: #fff; }
   .dagen { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }

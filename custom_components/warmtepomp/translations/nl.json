@@ -95,6 +95,21 @@
     "sensor": {
       "volgende_legionellarun": {
         "name": "Volgende legionellarun"
+      },
+      "warmte_verwarming": {
+        "name": "Warmte verwarming"
+      },
+      "warmte_warm_water": {
+        "name": "Warmte warm water"
+      },
+      "stroom_verwarming": {
+        "name": "Stroom verwarming"
+      },
+      "stroom_warm_water": {
+        "name": "Stroom warm water"
+      },
+      "warmtevermogen": {
+        "name": "Warmtevermogen"
       }
     },
     "binary_sensor": {
