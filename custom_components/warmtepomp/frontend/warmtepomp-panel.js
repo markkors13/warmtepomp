@@ -2202,4 +2202,6 @@ const CSS = `
   }
 `;
 
-customElements.define("warmtepomp-panel", WarmtepompPanel);
+if (!customElements.get("warmtepomp-panel")) {
+  customElements.define("warmtepomp-panel", WarmtepompPanel);
+}
