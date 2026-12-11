@@ -40,7 +40,7 @@ const INTEGRAAL_STOP = 0;
 // 24u-buitentemperatuur + verwachting" (8-12-2026). Pas ze daar én hier aan.
 const REGELING = {
   naam: "ruimteregeling",
-  weer: "weather.forecast_home",
+  weer: "weather.open_meteo",
   logNaam: "Warmtepomp ruimteregeling",
   minuut: 0, // controle elk uur op deze minuut
   naarModGem: 4, // 24u-gemiddelde onder …
