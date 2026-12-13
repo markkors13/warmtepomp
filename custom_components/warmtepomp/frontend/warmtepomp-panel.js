@@ -1137,8 +1137,13 @@ class WarmtepompPanel extends HTMLElement {
 
   // Installatieschema; zie schemaBreed en schemaStaand.
   _installatie(w) {
+    // De status (elke minuut) gaat voor: ebusd werkt de klepsensor niet bij
+    // en houdt hem op de stand van het opstarten. Alleen zonder verwarmen,
+    // warm water of koelen in de status telt de klepsensor.
     const klep = this._rol("driewegklep");
-    const ww = klep !== null ? /warm|wasser|hwc|dhw|boiler|cylinder/i.test(klep) : w.soort === "warm_water";
+    const ww = ["verwarmen", "warm_water", "koelen"].includes(w.soort)
+      ? w.soort === "warm_water"
+      : klep !== null && /warm|wasser|hwc|dhw|boiler|cylinder/i.test(klep);
     const doorstroming = this._rolGetal("doorstroming");
     // ebusd leest de ventilatoren maar eens per ~2 uur uit; de compressor elke
     // minuut. Draaien dus alleen met de compressor; de sensor geeft de snelheid.
