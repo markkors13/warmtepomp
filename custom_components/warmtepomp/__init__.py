@@ -15,7 +15,15 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
 from .beheer import LegionellaBeheer, WarmtepompConfigEntry
-from .const import DOMAIN, PANEEL_COMPONENT, PANEEL_STATISCH, PANEEL_URL
+from .config_flow import _bestaat
+from .const import (
+    DOMAIN,
+    NIEUWE_ROLLEN,
+    PANEEL_COMPONENT,
+    PANEEL_STATISCH,
+    PANEEL_URL,
+    STANDAARD_ENTITEITEN,
+)
 from .warmteteller import WarmteTeller
 from .websocket import async_registreer as async_registreer_websocket
 
@@ -55,6 +63,22 @@ async def _async_registreer_paneel(hass: HomeAssistant) -> None:
         require_admin=False,
         **extra,
     )
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: WarmtepompConfigEntry) -> bool:
+    """Nieuwe rollen krijgen bij een bestaande installatie de standaardentiteit."""
+    if entry.version > 1:
+        return False
+    data = dict(entry.data)
+    for minor in sorted(m for m in NIEUWE_ROLLEN if m > entry.minor_version):
+        for rol in NIEUWE_ROLLEN[minor]:
+            standaard = STANDAARD_ENTITEITEN.get(rol)
+            if rol not in data and standaard and _bestaat(hass, standaard):
+                data[rol] = standaard
+    hass.config_entries.async_update_entry(
+        entry, data=data, minor_version=max(NIEUWE_ROLLEN, default=entry.minor_version)
+    )
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: WarmtepompConfigEntry) -> bool:

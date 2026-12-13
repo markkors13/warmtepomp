@@ -40,7 +40,10 @@
           "stooklijn": "Stooklijn",
           "min_aanvoer": "Minimale aanvoertemperatuur",
           "kamermodulatie": "Kamermodulatie (select)",
-          "stroomprijs": "Stroomprijs (sensor)"
+          "stroomprijs": "Stroomprijs (sensor)",
+          "driewegklep": "Stand driewegklep (sensor)",
+          "ventilator_1": "Ventilator 1: toerental (sensor, %)",
+          "ventilator_2": "Ventilator 2: toerental (sensor, %)"
         }
       }
     }
@@ -83,7 +86,10 @@
           "stooklijn": "Stooklijn",
           "min_aanvoer": "Minimale aanvoertemperatuur",
           "kamermodulatie": "Kamermodulatie (select)",
-          "stroomprijs": "Stroomprijs (sensor)"
+          "stroomprijs": "Stroomprijs (sensor)",
+          "driewegklep": "Stand driewegklep (sensor)",
+          "ventilator_1": "Ventilator 1: toerental (sensor, %)",
+          "ventilator_2": "Ventilator 2: toerental (sensor, %)"
         },
         "data_description": {
           "normale_temperatuur": "Na een legionellarun terug naar deze temperatuur als de boiler bij de start al op runtemperatuur stond."

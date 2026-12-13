@@ -40,7 +40,10 @@
           "stooklijn": "Heating curve",
           "min_aanvoer": "Minimum flow temperature",
           "kamermodulatie": "Room modulation (select)",
-          "stroomprijs": "Electricity price (sensor)"
+          "stroomprijs": "Electricity price (sensor)",
+          "driewegklep": "Three-way valve position (sensor)",
+          "ventilator_1": "Fan 1 speed (sensor, %)",
+          "ventilator_2": "Fan 2 speed (sensor, %)"
         }
       }
     }
@@ -83,7 +86,10 @@
           "stooklijn": "Heating curve",
           "min_aanvoer": "Minimum flow temperature",
           "kamermodulatie": "Room modulation (select)",
-          "stroomprijs": "Electricity price (sensor)"
+          "stroomprijs": "Electricity price (sensor)",
+          "driewegklep": "Three-way valve position (sensor)",
+          "ventilator_1": "Fan 1 speed (sensor, %)",
+          "ventilator_2": "Fan 2 speed (sensor, %)"
         },
         "data_description": {
           "normale_temperatuur": "Used after a legionella run when the boiler was already at run temperature when it started."

@@ -9,6 +9,10 @@ dezelfde stijl als de Laadplanner. Vervangt het Lovelace-dashboard
 - **Status**: boilermeter met gewenste temperatuur, binnen- en
   buitentemperatuur, de huidige toestand (verwarmen, warm water, koelen,
   stand-by), aanvoer/retour, vermogen, COP en de volgende legionellarun.
+  Daaronder een installatieschema: buitenunit (aroTHERM plus 125/6),
+  driewegklep, warmwaterboiler en vloerverwarming, met de actuele waarden op
+  hun plek. De open kant van de klep en het stromende water zijn gekleurd.
+  Op een smal scherm staat het schema rechtop.
 - **Grafieken**: temperaturen, boiler, aanvoer/retour, vermogen, statusbalk
   (12 uur tot een week), het verbruik per dag over 14 dagen en de COP per
   dag, week of maand.

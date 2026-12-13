@@ -143,6 +143,196 @@ const vermogenTekst = (w, decimalen = 2) =>
       : `${fmt(w / 1000, decimalen)} kW`;
 const graden = (waarde, decimalen = 1) => (getal(waarde) === null ? "–" : `${fmt(waarde, decimalen)} °C`);
 
+// -- installatieschema --------------------------------------------------------
+// Vaillant aroTHERM plus 125/6 met driewegklep, warmwaterboiler en
+// vloerverwarming. Breed: buitenunit links, liggend; smal: een kwartslag
+// gedraaid, buitenunit boven. Leidingen in stroomrichting, zodat de bewegende
+// stippen de goede kant op lopen.
+
+// Onder deze breedte van <main> het staande schema.
+const SCHEMA_STAAND_PX = 640;
+
+// Kleur van het water: blauw (koud) naar oranje (warm).
+const schemaWaterKleur = (t, laag = 20, hoog = 60) => {
+  if (t === null) return "var(--wp-rust)";
+  const f = Math.max(0, Math.min(1, (t - laag) / (hoog - laag)));
+  return `color-mix(in srgb, var(--wp-warm) ${Math.round(f * 100)}%, var(--wp-water))`;
+};
+
+// Kaartje met regels [tekst, klasse, hoogte], horizontaal gecentreerd op cx.
+const schemaBadge = (cx, y, w, regels) => {
+  const h = regels.reduce((s, [, , hoogte]) => s + hoogte, 10);
+  let yy = y + 6;
+  const teksten = regels.map(([tekst, cls, hoogte]) => {
+    yy += hoogte;
+    return `<text x="${cx}" y="${yy - 5}" class="${cls} m">${tekst}</text>`;
+  }).join("");
+  return `<rect class="badge" x="${cx - w / 2}" y="${y}" width="${w}" height="${h}" rx="9"/>${teksten}`;
+};
+
+const schemaBuis = (pad, soort, actief, stroomt) =>
+  `<path class="buis ${actief ? soort : ""}" d="${pad}"/>` + (actief && stroomt ? `<path class="stroom" d="${pad}"/>` : "");
+
+// Spiraal of slang: grijs als er geen water door gaat, anders warm → koud.
+const schemaSlang = (pad, actief, stroomt, verloopId) =>
+  `<path class="buis slang" ${actief ? `style="stroke:url(#${verloopId})"` : ""} d="${pad}"/>` +
+  (actief && stroomt ? `<path class="stroom dun" d="${pad}"/>` : "");
+
+const schemaVerloop = (id, x1, y1, x2, y2) =>
+  `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">` +
+  `<stop offset="0" stop-color="var(--wp-warm)"/><stop offset="1" stop-color="var(--wp-water)"/></linearGradient>`;
+
+// Ventilator; draait om zijn eigen middelpunt, sneller bij een hoger toerental.
+const schemaVentilator = (cx, cy, r, pct) => {
+  const s = r / 54;
+  const aan = pct !== null && pct > 0;
+  const blad = (hoek) =>
+    `<ellipse class="blad" cx="${cx}" cy="${cy - 25 * s}" rx="${11 * s}" ry="${24 * s}" transform="rotate(${hoek} ${cx} ${cy})"/>`;
+  const stijl = `transform-origin:${cx}px ${cy}px;${aan ? `animation-duration:${Math.max(0.35, 60 / pct).toFixed(2)}s` : ""}`;
+  return `<circle class="waaier" cx="${cx}" cy="${cy}" r="${r}"/>
+    <g class="${aan ? "draait" : ""}" style="${stijl}">${blad(0)}${blad(120)}${blad(240)}
+      <circle class="naaf" cx="${cx}" cy="${cy}" r="${6 * s}"/></g>`;
+};
+
+// Driewegklep: drie driehoeken met de punt in het midden; open poorten gekleurd.
+const schemaKlep = (poorten) =>
+  poorten.map(([pad, open]) => `<path class="klep ${open ? "open" : ""}" d="${pad}"/>`).join("");
+
+const schemaCompressor = (d) => (d.compressor === null ? (d.draait ? "aan" : "–") : d.draait ? fmt(d.compressor) : "uit");
+
+function schemaBreed(d) {
+  const { ww, p, draait, leg } = d;
+  const cv = !ww;
+  return `
+  <svg class="schema" viewBox="0 0 960 545" role="img" aria-label="Installatieschema warmtepomp">
+    <defs>${schemaVerloop("sch-vv", 0, 170, 0, 330)}${schemaVerloop("sch-spiraal", 0, 250, 0, 370)}${schemaVerloop("sch-cond", 0, 240, 0, 380)}</defs>
+
+    <line class="muur" x1="285" y1="18" x2="285" y2="540"/>
+    <text x="273" y="30" class="t-muur e">BUITEN</text>
+    <text x="297" y="30" class="t-muur">BINNEN</text>
+
+    ${schemaBuis("M177 250 H420", "warm", true, p)}
+    ${schemaBuis("M420 250 V40 H780 V170", "warm", cv, p)}
+    ${schemaBuis("M920 330 V480 H420 V370", "koud", cv, p)}
+    ${schemaBuis("M420 250 H540", "warm", ww, p)}
+    ${schemaBuis("M540 370 H420", "koud", ww, p)}
+    ${schemaBuis("M420 370 H177", "koud", true, p)}
+
+    <text x="135" y="100" class="t-label m">Buiten</text>
+    <text x="135" y="126" class="t-waarde m">${graden(d.buiten)}</text>
+    <rect class="kast" x="30" y="140" width="210" height="270" rx="14"/>
+    <text x="40" y="160" class="t-sub">aroTHERM plus 125/6</text>
+    ${schemaVentilator(95, 222, 44, d.fan1)}
+    ${schemaVentilator(95, 330, 44, d.fan2)}
+    <rect class="condensor" x="166" y="240" width="14" height="140" rx="4" style="fill:${draait ? "url(#sch-cond)" : "var(--wp-rust)"}"/>
+    <text x="173" y="400" class="t-sub m">${draait ? "compressor aan" : "compressor uit"}</text>
+    <circle class="pomp" cx="212" cy="250" r="13"/>
+    <path class="pomp-pijl ${p ? "aan" : ""}" d="M206 242 L220 250 L206 258 Z"/>
+    <text x="212" y="230" class="t-sub m">pomp</text>
+
+    <text x="30" y="436" class="t-label">Opgenomen</text>
+    <text x="30" y="460" class="t-waarde">${vermogenTekst(d.vermogen, 1)}</text>
+    <text x="145" y="436" class="t-label">Warmte</text>
+    <text x="145" y="460" class="t-waarde">${vermogenTekst(d.warmte, 1)}</text>
+    <text x="30" y="494" class="t-label">COP nu</text>
+    <text x="30" y="518" class="t-waarde">${d.cop === null ? "–" : fmt(d.cop, 1)}</text>
+    <text x="145" y="494" class="t-label">Compressor</text>
+    <text x="145" y="518" class="t-waarde">${schemaCompressor(d)}</text>
+
+    ${schemaBadge(352, 172, 118, [["Aanvoer", "t-label", 18], [graden(d.aanvoer), "t-waarde", 24], [d.aanvoerWens === null ? "" : `wens ${graden(d.aanvoerWens)}`, "t-sub", 18]])}
+    ${schemaBadge(352, 276, 118, [[d.deltaT === null ? "ΔT –" : `ΔT ${fmt(d.deltaT, 1)} °C`, "t-kop", 20], [d.doorstroming === null ? "" : `${fmt(d.doorstroming)} l/h`, "t-sub", 18]])}
+    ${schemaBadge(352, 384, 118, [["Retour", "t-label", 18], [graden(d.retour), "t-waarde", 24]])}
+    ${schemaBadge(352, 462, 118, [["Druk", "t-label", 18], [d.druk === null ? "–" : `${fmt(d.druk, 1)} bar`, "t-waarde", 24]])}
+
+    ${schemaKlep([["M420 250 L404 241 L404 259 Z", true], ["M420 250 L411 234 L429 234 Z", cv], ["M420 250 L436 241 L436 259 Z", ww]])}
+    <text x="434" y="216" class="t-sub">Driewegklep</text>
+    <text x="434" y="234" class="t-kop">${ww ? "warm water" : "verwarming"}</text>
+    <circle class="knoop" cx="420" cy="370" r="6"/>
+
+    <text x="580" y="72" class="t-kop m">Warmwaterboiler</text>
+    <rect class="vat ${leg ? "legionella" : ""}" x="520" y="84" width="120" height="316" rx="26"
+      style="fill:color-mix(in srgb, ${schemaWaterKleur(d.boiler)} 22%, var(--wp-kaart))"/>
+    <text x="580" y="140" class="t-groot m">${fmt(d.boiler, 1)}<tspan class="t-label"> °C</tspan></text>
+    <text x="580" y="164" class="t-sub m">${d.boilerDoel === null ? "" : `doel ${graden(d.boilerDoel, 0)}`}</text>
+    ${leg ? `<text x="580" y="196" class="t-leg m">legionella</text><text x="580" y="212" class="t-leg m">tot ${leg}</text>` : ""}
+    ${schemaSlang("M540 250 L620 270 L540 290 L620 310 L540 330 L620 350 L540 370", ww, p, "sch-spiraal")}
+
+    <rect class="vloer" x="760" y="170" width="180" height="160" rx="10"/>
+    ${schemaSlang("M780 170 V190 H920 V215 H780 V240 H920 V265 H780 V290 H920 V330", cv, p, "sch-vv")}
+    <text x="835" y="356" class="t-kop m">Vloerverwarming</text>
+    <text x="835" y="380" class="t-label m">Woonkamer <tspan class="t-kop">${graden(d.binnen)}</tspan></text>
+    <text x="835" y="400" class="t-sub m">${d.binnenWens === null ? "" : `wens ${graden(d.binnenWens, 0)}`}</text>
+  </svg>`;
+}
+
+// Symmetrisch rond x 200: retour links (x 165), aanvoer rechts (x 235).
+// Klep (235,540), knooppunt (165,540). Tekstkolom rechts vanaf x 264.
+function schemaStaand(d) {
+  const { ww, p, draait, leg } = d;
+  const cv = !ww;
+  return `
+  <svg class="schema" viewBox="-10 0 420 1022" role="img" aria-label="Installatieschema warmtepomp">
+    <defs>${schemaVerloop("sch-vv-s", 0, 865, 0, 945)}${schemaVerloop("sch-spiraal-s", 0, 660, 0, 780)}${schemaVerloop("sch-cond-s", 235, 0, 165, 0)}</defs>
+
+    ${schemaBuis("M235 278 V540", "warm", true, p)}
+    ${schemaBuis("M235 540 H392 V865 H360", "warm", cv, p)}
+    ${schemaBuis("M45 945 H8 V540 H165", "koud", cv, p)}
+    ${schemaBuis("M235 540 V660", "warm", ww, p)}
+    ${schemaBuis("M180 780 H165 V540", "koud", ww, p)}
+    ${schemaBuis("M165 540 V278", "koud", true, p)}
+
+    <rect class="kast" x="110" y="20" width="180" height="300" rx="14"/>
+    <text x="200" y="42" class="t-sub m">aroTHERM plus 125/6</text>
+    ${schemaVentilator(200, 108, 46, d.fan1)}
+    ${schemaVentilator(200, 210, 46, d.fan2)}
+    <rect class="condensor" x="158" y="266" width="84" height="12" rx="4" style="fill:${draait ? "url(#sch-cond-s)" : "var(--wp-rust)"}"/>
+    <circle class="pomp" cx="235" cy="300" r="12"/>
+    <path class="pomp-pijl ${p ? "aan" : ""}" d="M227 294 L235 308 L243 294 Z"/>
+    <text x="253" y="304" class="t-sub">pomp</text>
+
+    <text x="96" y="44" class="t-label e">Buiten</text>
+    <text x="96" y="68" class="t-waarde e">${graden(d.buiten)}</text>
+    <text x="96" y="112" class="t-label e">Compressor</text>
+    <text x="96" y="136" class="t-waarde e">${schemaCompressor(d)}</text>
+    <text x="304" y="44" class="t-label">Opgenomen</text>
+    <text x="304" y="68" class="t-waarde">${vermogenTekst(d.vermogen, 1)}</text>
+    <text x="304" y="112" class="t-label">Warmte</text>
+    <text x="304" y="136" class="t-waarde">${vermogenTekst(d.warmte, 1)}</text>
+    <text x="304" y="180" class="t-label">COP nu</text>
+    <text x="304" y="204" class="t-waarde">${d.cop === null ? "–" : fmt(d.cop, 1)}</text>
+
+    <line class="muur" x1="0" y1="345" x2="400" y2="345"/>
+    <text x="400" y="337" class="t-muur e">BUITEN</text>
+    <text x="400" y="361" class="t-muur e">BINNEN</text>
+
+    ${schemaBadge(78, 372, 116, [["Retour", "t-label", 18], [graden(d.retour), "t-waarde", 24]])}
+    ${schemaBadge(78, 436, 116, [["Druk", "t-label", 18], [d.druk === null ? "–" : `${fmt(d.druk, 1)} bar`, "t-waarde", 24]])}
+    ${schemaBadge(322, 372, 116, [["Aanvoer", "t-label", 18], [graden(d.aanvoer), "t-waarde", 24], [d.aanvoerWens === null ? "" : `wens ${graden(d.aanvoerWens)}`, "t-sub", 18]])}
+    <text x="200" y="420" class="t-sub m">ΔT</text>
+    <text x="200" y="440" class="t-kop m">${d.deltaT === null ? "–" : `${fmt(d.deltaT, 1)} °C`}</text>
+    <text x="200" y="470" class="t-sub m">${d.doorstroming === null ? "" : fmt(d.doorstroming)}</text>
+    <text x="200" y="485" class="t-sub m">${d.doorstroming === null ? "" : "l/h"}</text>
+
+    ${schemaKlep([["M235 540 L226 524 L244 524 Z", true], ["M235 540 L251 531 L251 549 Z", cv], ["M235 540 L226 556 L244 556 Z", ww]])}
+    <text x="264" y="572" class="t-sub">Driewegklep</text>
+    <text x="264" y="590" class="t-kop">${ww ? "warm water" : "verwarming"}</text>
+    <circle class="knoop" cx="165" cy="540" r="6"/>
+
+    <rect class="vat ${leg ? "legionella" : ""}" x="148" y="610" width="104" height="210" rx="22"
+      style="fill:color-mix(in srgb, ${schemaWaterKleur(d.boiler)} 22%, var(--wp-kaart))"/>
+    ${schemaSlang("M235 660 L180 676 L230 694 L180 712 L230 730 L180 748 L230 766 L180 780", ww, p, "sch-spiraal-s")}
+    <text x="264" y="640" class="t-kop">Warmwaterboiler</text>
+    <text x="264" y="676" class="t-groot">${fmt(d.boiler, 1)}<tspan class="t-label"> °C</tspan></text>
+    <text x="264" y="698" class="t-sub">${d.boilerDoel === null ? "" : `doel ${graden(d.boilerDoel, 0)}`}</text>
+    ${leg ? `<text x="264" y="724" class="t-leg">legionella tot ${leg}</text>` : ""}
+
+    <rect class="vloer" x="30" y="850" width="340" height="110" rx="10"/>
+    ${schemaSlang("M360 865 H45 V885 H355 V905 H45 V925 H355 V945 H45", cv, p, "sch-vv-s")}
+    <text x="200" y="990" class="t-kop m">Vloerverwarming</text>
+    <text x="200" y="1012" class="t-label m">Woonkamer <tspan class="t-kop">${graden(d.binnen)}</tspan>${d.binnenWens === null ? "" : ` · wens ${graden(d.binnenWens, 0)}`}</text>
+  </svg>`;
+}
+
 // Werk `oud` bij naar `nieuw` zonder bestaande elementen te vervangen: alleen
 // teksten, attributen en ontbrekende/overtollige kinderen. Een element dat
 // tijdens een scrollgebaar (touchpad) verdwijnt, breekt dat gebaar af.
@@ -931,6 +1121,32 @@ class WarmtepompPanel extends HTMLElement {
 
   // -- Status ---------------------------------------------------------------
 
+  // Installatieschema; zie schemaBreed en schemaStaand.
+  _installatie(w) {
+    const klep = this._rol("driewegklep");
+    const ww = klep !== null ? /warm|wasser|hwc|dhw|boiler|cylinder/i.test(klep) : w.soort === "warm_water";
+    const doorstroming = this._rolGetal("doorstroming");
+    // ebusd leest de ventilatoren maar eens per ~2 uur uit; de compressor elke
+    // minuut. Draaien dus alleen met de compressor; de sensor geeft de snelheid.
+    const ventilator = (rol) => (w.draait ? this._rolGetal(rol) || 50 : 0);
+    const d = {
+      ...w,
+      ww,
+      p: doorstroming === null ? w.draait : doorstroming > 0,
+      doorstroming,
+      druk: this._rolGetal("druk"),
+      fan1: ventilator("ventilator_1"),
+      fan2: ventilator("ventilator_2"),
+      leg: w.lopend ? this._tijd(w.lopend.einde) : null,
+    };
+    const staand = (this._main?.clientWidth || 0) < SCHEMA_STAAND_PX;
+    return `
+      <section class="kaart">
+        <h2>Installatie</h2>
+        ${staand ? schemaStaand(d) : schemaBreed(d)}
+      </section>`;
+  }
+
   _status() {
     const boiler = this._rolGetal("boiler");
     const boilerDoel = this._rolGetal("boiler_doel");
@@ -987,6 +1203,12 @@ class WarmtepompPanel extends HTMLElement {
         </div>
         <p class="reden">${esc(reden || (soort === "standby" ? "De warmtepomp staat stil." : ""))}</p>
       </section>
+
+      ${this._installatie({
+        soort, draait, compressor, buiten, aanvoer, aanvoerWens, retour, deltaT,
+        vermogen, warmte: draait ? warmteW : warmteW === null ? null : 0, cop: copNu,
+        boiler, boilerDoel, binnen, binnenWens: wens, lopend,
+      })}
 
       <section class="raster">
         ${this._tegel("Aanvoer", graden(aanvoer), aanvoerWens ? `wens ${graden(aanvoerWens)}` : "", "var(--wp-warm)")}
@@ -2191,6 +2413,48 @@ const CSS = `
   .gegevens { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 0; font-size: 14px; }
   .gegevens dt { color: var(--secondary-text-color); }
   .gegevens dd { margin: 0; text-align: right; }
+
+  /* Installatieschema */
+  .schema { width: 100%; height: auto; display: block; margin-top: 4px; }
+  .schema text { font-family: inherit; }
+  .schema .t-label { font-size: 13px; fill: var(--secondary-text-color); }
+  .schema .t-waarde { font-size: 19px; font-weight: 500; fill: var(--primary-text-color); }
+  .schema .t-groot { font-size: 26px; font-weight: 500; fill: var(--primary-text-color); }
+  .schema .t-sub { font-size: 12px; fill: var(--secondary-text-color); }
+  .schema .t-kop { font-size: 14px; font-weight: 500; fill: var(--primary-text-color); }
+  .schema .t-muur { font-size: 11px; letter-spacing: .08em; fill: var(--secondary-text-color); }
+  .schema .t-leg { font-size: 12px; font-weight: 500; fill: var(--wp-legionella); }
+  .schema .m { text-anchor: middle; }
+  .schema .e { text-anchor: end; }
+  .schema .buis { fill: none; stroke: var(--wp-rust); stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; transition: stroke .4s; }
+  .schema .buis.warm { stroke: var(--wp-warm); }
+  .schema .buis.koud { stroke: var(--wp-water); }
+  .schema .buis.slang { stroke-width: 4; }
+  .schema .stroom { fill: none; stroke: rgba(255,255,255,.85); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 1 15; animation: wp-stroom .9s linear infinite; }
+  .schema .stroom.dun { stroke-width: 1.8; }
+  @keyframes wp-stroom { to { stroke-dashoffset: -16; } }
+  .schema .muur { stroke: var(--secondary-text-color); stroke-width: 1.5; stroke-dasharray: 6 6; opacity: .6; }
+  .schema .kast { fill: color-mix(in srgb, var(--secondary-text-color) 8%, var(--wp-kaart)); stroke: var(--wp-rand); stroke-width: 1.5; }
+  .schema .badge { fill: var(--wp-kaart); stroke: var(--wp-rand); stroke-width: 1.2; }
+  .schema .waaier { fill: none; stroke: var(--secondary-text-color); stroke-width: 1.5; }
+  .schema .blad { fill: color-mix(in srgb, var(--secondary-text-color) 30%, transparent); }
+  .schema .naaf { fill: var(--secondary-text-color); }
+  /* Draaipunt staat inline (transform-origin in viewBox-coördinaten). */
+  .schema .draait { animation: wp-draai 1.2s linear infinite; transform-box: view-box; }
+  @keyframes wp-draai { to { transform: rotate(360deg); } }
+  .schema .condensor { stroke: var(--secondary-text-color); stroke-width: 1; }
+  .schema .pomp { fill: var(--wp-kaart); stroke: var(--secondary-text-color); stroke-width: 1.5; }
+  .schema .pomp-pijl { fill: var(--wp-rust); }
+  .schema .pomp-pijl.aan { fill: var(--wp-warm); }
+  .schema .klep { stroke: var(--secondary-text-color); stroke-width: 1.2; fill: var(--wp-rust); }
+  .schema .klep.open { fill: var(--wp-warm); }
+  .schema .knoop { fill: var(--wp-water); }
+  .schema .vat { stroke: var(--secondary-text-color); stroke-width: 1.5; }
+  .schema .vat.legionella { stroke: var(--wp-legionella); stroke-width: 2.5; }
+  .schema .vloer { fill: color-mix(in srgb, var(--secondary-text-color) 6%, var(--wp-kaart)); stroke: var(--wp-rand); stroke-width: 1.5; }
+  @media (prefers-reduced-motion: reduce) {
+    .schema .stroom, .schema .draait { animation: none; }
+  }
 
   @media (min-width: 700px) {
     main { padding: 8px 24px 32px; gap: 16px; }

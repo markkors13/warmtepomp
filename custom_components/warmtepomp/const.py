@@ -39,6 +39,9 @@ CONF_STOOKLIJN = "stooklijn"
 CONF_MIN_AANVOER = "min_aanvoer"
 CONF_KAMERMODULATIE = "kamermodulatie"
 CONF_STROOMPRIJS = "stroomprijs"
+CONF_DRIEWEGKLEP = "driewegklep"
+CONF_VENTILATOR_1 = "ventilator_1"
+CONF_VENTILATOR_2 = "ventilator_2"
 
 # (rol, domeinen, verplicht). Volgorde = volgorde in het formulier.
 ENTITEIT_VELDEN: list[tuple[str, list[str], bool]] = [
@@ -72,6 +75,9 @@ ENTITEIT_VELDEN: list[tuple[str, list[str], bool]] = [
     (CONF_MIN_AANVOER, ["number", "sensor"], False),
     (CONF_KAMERMODULATIE, ["select", "sensor"], False),
     (CONF_STROOMPRIJS, ["sensor"], False),
+    (CONF_DRIEWEGKLEP, ["sensor"], False),
+    (CONF_VENTILATOR_1, ["sensor"], False),
+    (CONF_VENTILATOR_2, ["sensor"], False),
 ]
 
 # Standaardwaarden, gecontroleerd in Home Assistant op 2026-12-06.
@@ -106,6 +112,16 @@ STANDAARD_ENTITEITEN: dict[str, str] = {
     CONF_MIN_AANVOER: "number.ebusd_ctlv_hc1minflowtempdesired",
     CONF_KAMERMODULATIE: "select.ebusd_ctlv_hc1roomtempswitchon",
     CONF_STROOMPRIJS: "sensor.totale_stroomprijs",
+    # Installatieschema, toegevoegd op 2026-12-13.
+    CONF_DRIEWEGKLEP: "sensor.ebusd_hmu00_ebusd_hmu00_threewayvalvestatus",
+    CONF_VENTILATOR_1: "sensor.ebusd_hmu00_ebusd_hmu00_fan1sensor_percent3",
+    CONF_VENTILATOR_2: "sensor.ebusd_hmu00_ebusd_hmu00_fan2sensor_percent3",
+}
+
+# Rollen die er bij een bestaande installatie bij komen, per minor version
+# van de config entry. De migratie vult ze met de standaard als die bestaat.
+NIEUWE_ROLLEN: dict[int, list[str]] = {
+    2: [CONF_DRIEWEGKLEP, CONF_VENTILATOR_1, CONF_VENTILATOR_2],
 }
 
 # Opties.
