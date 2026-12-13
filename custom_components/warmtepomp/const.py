@@ -34,6 +34,7 @@ CONF_ENERGIE_WARM_WATER = "energie_warm_water"
 CONF_ENERGIE_KOELEN = "energie_koelen"
 CONF_GRAADDAG = "graaddag"
 CONF_LUCHTVOCHTIGHEID = "luchtvochtigheid"
+# Vervallen sinds minor version 3: het dauwpunt rekent de integratie zelf uit.
 CONF_DAUWPUNT = "dauwpunt"
 CONF_STOOKLIJN = "stooklijn"
 CONF_MIN_AANVOER = "min_aanvoer"
@@ -70,7 +71,6 @@ ENTITEIT_VELDEN: list[tuple[str, list[str], bool]] = [
     (CONF_ENERGIE_KOELEN, ["sensor"], False),
     (CONF_GRAADDAG, ["sensor"], False),
     (CONF_LUCHTVOCHTIGHEID, ["sensor"], False),
-    (CONF_DAUWPUNT, ["sensor"], False),
     (CONF_STOOKLIJN, ["sensor", "number"], False),
     (CONF_MIN_AANVOER, ["number", "sensor"], False),
     (CONF_KAMERMODULATIE, ["select", "sensor"], False),
@@ -107,7 +107,6 @@ STANDAARD_ENTITEITEN: dict[str, str] = {
     CONF_ENERGIE_KOELEN: "sensor.warmtepomp_energie_koelen",
     CONF_GRAADDAG: "sensor.verwarming_kwh_per_graaddag",
     CONF_LUCHTVOCHTIGHEID: "sensor.ebusd_ctlv_z1roomhumidity",
-    CONF_DAUWPUNT: "sensor.thermal_comfort_dew_point",
     CONF_STOOKLIJN: "sensor.ebusd_ctlv_ebusd_ctlv_hc1heatcurve",
     CONF_MIN_AANVOER: "number.ebusd_ctlv_hc1minflowtempdesired",
     CONF_KAMERMODULATIE: "select.ebusd_ctlv_hc1roomtempswitchon",
@@ -118,10 +117,14 @@ STANDAARD_ENTITEITEN: dict[str, str] = {
     CONF_VENTILATOR_2: "sensor.ebusd_hmu00_ebusd_hmu00_fan2sensor_percent3",
 }
 
-# Rollen die er bij een bestaande installatie bij komen, per minor version
-# van de config entry. De migratie vult ze met de standaard als die bestaat.
+# Versie van de config entry. Per minor version de rollen die erbij kwamen (de
+# migratie vult ze met de standaard als die bestaat) en die vervielen.
+MINOR_VERSIE = 3
 NIEUWE_ROLLEN: dict[int, list[str]] = {
     2: [CONF_DRIEWEGKLEP, CONF_VENTILATOR_1, CONF_VENTILATOR_2],
+}
+VERVALLEN_ROLLEN: dict[int, list[str]] = {
+    3: [CONF_DAUWPUNT],
 }
 
 # Opties.

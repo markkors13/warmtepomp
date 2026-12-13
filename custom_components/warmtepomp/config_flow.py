@@ -19,6 +19,7 @@ from .const import (
     CONF_NORMALE_TEMPERATUUR,
     DOMAIN,
     ENTITEIT_VELDEN,
+    MINOR_VERSIE,
     STANDAARD_ENTITEITEN,
     STANDAARD_NORMALE_TEMPERATUUR,
 )
@@ -55,7 +56,7 @@ def _controleer(hass: HomeAssistant, invoer: dict[str, Any]) -> dict[str, str]:
 
 class WarmtepompConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
-    MINOR_VERSION = 2
+    MINOR_VERSION = MINOR_VERSIE
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if self._async_current_entries():

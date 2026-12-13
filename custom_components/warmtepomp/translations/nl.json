@@ -36,7 +36,6 @@
           "energie_koelen": "Energie koelen (sensor, kWh)",
           "graaddag": "Verwarming kWh per graaddag (sensor)",
           "luchtvochtigheid": "Luchtvochtigheid binnen (sensor)",
-          "dauwpunt": "Dauwpunt (sensor)",
           "stooklijn": "Stooklijn",
           "min_aanvoer": "Minimale aanvoertemperatuur",
           "kamermodulatie": "Kamermodulatie (select)",
@@ -82,7 +81,6 @@
           "energie_koelen": "Energie koelen (sensor, kWh)",
           "graaddag": "Verwarming kWh per graaddag (sensor)",
           "luchtvochtigheid": "Luchtvochtigheid binnen (sensor)",
-          "dauwpunt": "Dauwpunt (sensor)",
           "stooklijn": "Stooklijn",
           "min_aanvoer": "Minimale aanvoertemperatuur",
           "kamermodulatie": "Kamermodulatie (select)",
@@ -116,6 +114,9 @@
       },
       "warmtevermogen": {
         "name": "Warmtevermogen"
+      },
+      "dauwpunt": {
+        "name": "Dauwpunt"
       }
     },
     "binary_sensor": {

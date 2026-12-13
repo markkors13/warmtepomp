@@ -12,6 +12,8 @@ const EIGEN = {
   volgende: "sensor.warmtepomp_volgende_legionellarun",
   // Eigen warmtemeting: doorstroming × ΔT.
   warmte: "sensor.warmtepomp_warmtevermogen",
+  // Dauwpunt uit binnentemperatuur en luchtvochtigheid.
+  dauwpunt: "sensor.warmtepomp_dauwpunt",
 };
 // Tellers (kWh) voor de COP per periode.
 const COP_TELLERS = {
@@ -1167,7 +1169,7 @@ class WarmtepompPanel extends HTMLElement {
     const buiten = this._rolGetal("buiten");
     const buitenGem = this._rolGetal("buiten_gem");
     const vocht = this._rolGetal("luchtvochtigheid");
-    const dauw = this._rolGetal("dauwpunt");
+    const dauw = getal(this._waarde(EIGEN.dauwpunt));
     const status = this._rol("status");
     const [soort, detail] = soortVan(status);
     const [soortNaam, soortKleur] = SOORTEN[soort];

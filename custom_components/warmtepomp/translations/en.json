@@ -36,7 +36,6 @@
           "energie_koelen": "Energy cooling (sensor, kWh)",
           "graaddag": "Heating kWh per degree day (sensor)",
           "luchtvochtigheid": "Indoor humidity (sensor)",
-          "dauwpunt": "Dew point (sensor)",
           "stooklijn": "Heating curve",
           "min_aanvoer": "Minimum flow temperature",
           "kamermodulatie": "Room modulation (select)",
@@ -82,7 +81,6 @@
           "energie_koelen": "Energy cooling (sensor, kWh)",
           "graaddag": "Heating kWh per degree day (sensor)",
           "luchtvochtigheid": "Indoor humidity (sensor)",
-          "dauwpunt": "Dew point (sensor)",
           "stooklijn": "Heating curve",
           "min_aanvoer": "Minimum flow temperature",
           "kamermodulatie": "Room modulation (select)",
@@ -116,6 +114,9 @@
       },
       "warmtevermogen": {
         "name": "Heat output"
+      },
+      "dauwpunt": {
+        "name": "Dew point"
       }
     },
     "binary_sensor": {

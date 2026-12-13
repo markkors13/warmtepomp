@@ -18,11 +18,13 @@ from .beheer import LegionellaBeheer, WarmtepompConfigEntry
 from .config_flow import _bestaat
 from .const import (
     DOMAIN,
+    MINOR_VERSIE,
     NIEUWE_ROLLEN,
     PANEEL_COMPONENT,
     PANEEL_STATISCH,
     PANEEL_URL,
     STANDAARD_ENTITEITEN,
+    VERVALLEN_ROLLEN,
 )
 from .warmteteller import WarmteTeller
 from .websocket import async_registreer as async_registreer_websocket
@@ -66,18 +68,18 @@ async def _async_registreer_paneel(hass: HomeAssistant) -> None:
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: WarmtepompConfigEntry) -> bool:
-    """Nieuwe rollen krijgen bij een bestaande installatie de standaardentiteit."""
+    """Nieuwe rollen krijgen de standaardentiteit; vervallen rollen gaan eruit."""
     if entry.version > 1:
         return False
     data = dict(entry.data)
-    for minor in sorted(m for m in NIEUWE_ROLLEN if m > entry.minor_version):
-        for rol in NIEUWE_ROLLEN[minor]:
+    for minor in range(entry.minor_version + 1, MINOR_VERSIE + 1):
+        for rol in NIEUWE_ROLLEN.get(minor, []):
             standaard = STANDAARD_ENTITEITEN.get(rol)
             if rol not in data and standaard and _bestaat(hass, standaard):
                 data[rol] = standaard
-    hass.config_entries.async_update_entry(
-        entry, data=data, minor_version=max(NIEUWE_ROLLEN, default=entry.minor_version)
-    )
+        for rol in VERVALLEN_ROLLEN.get(minor, []):
+            data.pop(rol, None)
+    hass.config_entries.async_update_entry(entry, data=data, minor_version=MINOR_VERSIE)
     return True
 
 

@@ -1,4 +1,4 @@
-"""Sensoren: eerstvolgende legionellarun, en warmte en stroom voor de COP."""
+"""Sensoren: eerstvolgende legionellarun, warmte en stroom voor de COP, dauwpunt."""
 
 from __future__ import annotations
 
@@ -6,14 +6,16 @@ from datetime import datetime
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.const import UnitOfEnergy, UnitOfPower
-from homeassistant.core import HomeAssistant
+from homeassistant.const import UnitOfEnergy, UnitOfPower, UnitOfTemperature
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .beheer import WarmtepompConfigEntry
-from .const import SIGNAAL_WARMTE
+from .const import CONF_BINNEN, CONF_LUCHTVOCHTIGHEID, SIGNAAL_WARMTE
+from .dauwpunt import dauwpunt
 from .entity import WarmtepompEntity
 from .warmteteller import WarmteTeller
 
@@ -31,6 +33,10 @@ async def async_setup_entry(
         for soort in ("verwarming", "warm_water"):
             entiteiten.append(TellerSensor(beheer, f"warmte_{soort}", "warmte", soort))
             entiteiten.append(TellerSensor(beheer, f"stroom_{soort}", "stroom", soort))
+    binnen = entry.data.get(CONF_BINNEN)
+    vocht = entry.data.get(CONF_LUCHTVOCHTIGHEID)
+    if binnen and vocht:
+        entiteiten.append(DauwpuntSensor(beheer, "dauwpunt", binnen, vocht))
     async_add_entities(entiteiten)
 
 
@@ -95,3 +101,41 @@ class WarmtevermogenSensor(_WarmteEntity):
     def native_value(self) -> float | None:
         warmte = self.beheer.warmte.meting(dt_util.utcnow()).warmte_w
         return None if warmte is None else round(warmte)
+
+
+def _getal(hass: HomeAssistant, entity_id: str) -> float | None:
+    state = hass.states.get(entity_id)
+    try:
+        return float(state.state)  # type: ignore[union-attr]
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+class DauwpuntSensor(WarmtepompEntity, SensorEntity):
+    """Dauwpunt in huis, uit de binnentemperatuur en de luchtvochtigheid."""
+
+    _domein = "sensor"
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_suggested_display_precision = 1
+    _attr_icon = "mdi:thermometer-water"
+
+    def __init__(self, beheer, sleutel: str, temperatuur_id: str, vocht_id: str) -> None:
+        super().__init__(beheer, sleutel)
+        self._bronnen = [temperatuur_id, vocht_id]
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_track_state_change_event(self.hass, self._bronnen, self._bron_gewijzigd)
+        )
+
+    @callback
+    def _bron_gewijzigd(self, event: Event[EventStateChangedData]) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def native_value(self) -> float | None:
+        temperatuur, vocht = (_getal(self.hass, bron) for bron in self._bronnen)
+        waarde = dauwpunt(temperatuur, vocht)
+        return None if waarde is None else round(waarde, 2)

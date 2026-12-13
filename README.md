@@ -50,6 +50,13 @@ zijn):
 - `sensor.warmtepomp_stroom_verwarming`, `sensor.warmtepomp_stroom_warm_water`:
   opgenomen stroom (kWh, oplopend).
 
+## Dauwpunt
+
+De thermostaat geeft via eBUS wel de luchtvochtigheid, maar geen dauwpunt. De
+integratie rekent het zelf uit (Magnusformule) uit de binnentemperatuur en de
+luchtvochtigheid: `sensor.warmtepomp_dauwpunt` (°C). De sensor bestaat als
+beide rollen gekoppeld zijn.
+
 ## Legionellaruns
 
 Bij de start zet de integratie de gewenste boilertemperatuur op de
