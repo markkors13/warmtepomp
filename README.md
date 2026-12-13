@@ -74,6 +74,33 @@ Entiteiten:
 Meldingen gaan naar de notify-dienst uit de opties (standaard de enige
 Companion-app), of anders als melding in Home Assistant.
 
+## Zonnebuffer
+
+Als er zonnestroom over is, warmt de warmtepomp de boiler extra op. Daardoor
+valt de gewone opwarmronde later op de dag of de volgende ochtend vaak weg.
+De integratie kijkt elke halve minuut naar de slimme meter (rol
+`netvermogen`, negatief = teruglevering).
+
+- **Start:** minstens 2.500 W teruglevering, 10 minuten lang, en de boiler
+  zit op of onder de buffertemperatuur min 8 °C (de hysterese van de
+  thermostaat; anders start de warmtepomp niet). De gewenste
+  boilertemperatuur gaat dan naar de buffertemperatuur (standaard 60 °C).
+- **Stop:** de boiler is op temperatuur, de woning neemt een kwartier lang
+  meer dan 1 kW af, of de buffer loopt 3 uur. Daarna terug naar de normale
+  temperatuur.
+- Hooguit één buffer per dag. Een legionellarun gaat voor en neemt het over;
+  na de run gaat de boiler terug naar de normale temperatuur.
+- **De auto gaat voor.** Zolang de auto aangesloten is (attribuut
+  `auto_aangesloten` van de strategie-sensor van de Laadplanner) en onder
+  zijn laaddoel zit, start de buffer niet, en een lopende buffer stopt.
+  Bij twijfel (Laadplanner niet beschikbaar, gastauto, laadstand onbekend)
+  gaat de auto ook voor. Zonder Laadplanner-rol werkt de buffer zonder deze
+  controle.
+
+Aan of uit, de buffertemperatuur en de minimale teruglevering staan in de
+opties. `binary_sensor.warmtepomp_zonnebuffer` is aan zolang de buffer loopt;
+het attribuut `reden` zegt anders waarom hij wacht.
+
 ## Installeren
 
 Kopieer `custom_components/warmtepomp` naar `config/custom_components`,

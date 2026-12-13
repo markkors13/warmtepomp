@@ -251,3 +251,97 @@ async def test_eerste_keer_remote_telt_als_telefoon(omgeving):
     )
     beheer = await _beheer(o)
     assert list(beheer.meldingen) == ["notify.mobile_app_marks_iphone_remote"]
+
+
+# -- zonnebuffer ----------------------------------------------------------------
+
+NET = "sensor.net"
+STRATEGIE = "sensor.strategie"
+
+
+def _zon(o, net=-3000, aangesloten=False):
+    from custom_components.warmtepomp.const import CONF_LAADPLANNER, CONF_NETVERMOGEN
+
+    o.entry.data = {**o.entry.data, CONF_NETVERMOGEN: NET, CONF_LAADPLANNER: STRATEGIE}
+    o.hass.zet(NET, net)
+    o.hass.states[STRATEGIE] = SimpleNamespace(
+        state="zon", attributes={"auto_aangesloten": aangesloten, "gast": False}
+    )
+
+
+async def _minuten(beheer, o, van, tot):
+    from datetime import timedelta
+
+    begin = o.klok["nu"]
+    for minuut in range(van, tot + 1):
+        o.klok["nu"] = begin + timedelta(minutes=minuut - van)
+        await beheer.async_zon_evalueer()
+
+
+async def test_zonnebuffer_start_en_stop(omgeving):
+    o = omgeving
+    _zon(o)
+    o.hass.zet(BOILER, 45)
+    beheer = await _beheer(o)
+    await _minuten(beheer, o, 0, 10)
+    assert beheer.buffer is not None
+    assert float(o.hass.states[DOEL].state) == 60
+    assert beheer.buffer_dag == "2026-12-06"
+
+    o.hass.zet(BOILER, 59.5)
+    await beheer.async_zon_evalueer()
+    assert beheer.buffer is None
+    assert beheer.buffer_laatste["reden"] == "op_temperatuur"
+    assert float(o.hass.states[DOEL].state) == 50
+
+    # Vandaag niet nog eens.
+    o.hass.zet(BOILER, 45)
+    await _minuten(beheer, o, 0, 15)
+    assert beheer.buffer is None
+    assert beheer.buffer_reden == "vandaag_al"
+
+
+async def test_zonnebuffer_auto_gaat_voor(omgeving):
+    o = omgeving
+    _zon(o, aangesloten=True)
+    beheer = await _beheer(o)
+    await _minuten(beheer, o, 0, 15)
+    assert beheer.buffer is None
+    assert beheer.buffer_reden == "auto"
+
+
+async def test_zonnebuffer_stopt_als_auto_komt(omgeving):
+    o = omgeving
+    _zon(o)
+    o.hass.zet(BOILER, 45)
+    beheer = await _beheer(o)
+    await _minuten(beheer, o, 0, 10)
+    assert beheer.buffer is not None
+    o.hass.states[STRATEGIE].attributes["auto_aangesloten"] = True
+    await beheer.async_zon_evalueer()
+    assert beheer.buffer is None
+    assert float(o.hass.states[DOEL].state) == 50
+
+
+async def test_legionella_neemt_buffer_over(omgeving):
+    o = omgeving
+    _zon(o)
+    o.hass.zet(BOILER, 45)
+    o.klok["nu"] = datetime(2026, 12, 6, 15, 40, tzinfo=AMS)
+    beheer = await _beheer(o)
+    await _minuten(beheer, o, 0, 10)
+    assert beheer.buffer is not None
+
+    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    assert beheer.buffer is None
+    assert beheer.lopend["vorige"] == 50
+    assert float(o.hass.states[DOEL].state) == 65
+
+
+async def test_zonnebuffer_uit_zonder_meter(omgeving):
+    o = omgeving
+    beheer = await _beheer(o)
+    assert not beheer.zonnebuffer_aan
+    await _minuten(beheer, o, 0, 15)
+    assert beheer.buffer is None

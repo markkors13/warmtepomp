@@ -3,12 +3,14 @@
  *
  * Eén bestand zonder build-stap of externe bibliotheken, in dezelfde stijl
  * als de Laadplanner. Live waarden komen uit `hass.states` (welke entiteiten
- * staat in de integratie); legionellaruns uit de websocket-API
+ * staat in de integratie); legionellaruns en zonnebuffer uit de websocket-API
  * (`warmtepomp/data`); grafieken uit de geschiedenis en statistieken van HA.
  */
 
 const EIGEN = {
   lopend: "binary_sensor.warmtepomp_legionellarun",
+  // Zonnebuffer: boiler extra warm op zonnestroom die over is.
+  zonnebuffer: "binary_sensor.warmtepomp_zonnebuffer",
   volgende: "sensor.warmtepomp_volgende_legionellarun",
   // Eigen warmtemeting: doorstroming × ΔT.
   warmte: "sensor.warmtepomp_warmtevermogen",
@@ -254,11 +256,12 @@ function schemaBreed(d) {
     <circle class="knoop" cx="420" cy="370" r="6"/>
 
     <text x="580" y="72" class="t-kop m">Warmwaterboiler</text>
-    <rect class="vat ${leg ? "legionella" : ""}" x="520" y="84" width="120" height="316" rx="26"
+    <rect class="vat ${leg ? "legionella" : d.zon ? "zon" : ""}" x="520" y="84" width="120" height="316" rx="26"
       style="fill:color-mix(in srgb, ${schemaWaterKleur(d.boiler)} 22%, var(--wp-kaart))"/>
     <text x="580" y="140" class="t-groot m">${fmt(d.boiler, 1)}<tspan class="t-label"> °C</tspan></text>
     <text x="580" y="164" class="t-sub m">${d.boilerDoel === null ? "" : `doel ${graden(d.boilerDoel, 0)}`}</text>
-    ${leg ? `<text x="580" y="196" class="t-leg m">legionella</text><text x="580" y="212" class="t-leg m">tot ${leg}</text>` : ""}
+    ${leg ? `<text x="580" y="196" class="t-leg m">legionella</text><text x="580" y="212" class="t-leg m">tot ${leg}</text>`
+      : d.zon ? `<text x="580" y="196" class="t-zon m">zonnebuffer</text><text x="580" y="212" class="t-zon m">tot ${graden(d.zon, 0)}</text>` : ""}
     ${schemaSlang("M540 250 L620 270 L540 290 L620 310 L540 330 L620 350 L540 370", ww, p, "sch-spiraal")}
 
     <rect class="vloer" x="760" y="170" width="180" height="160" rx="10"/>
@@ -325,13 +328,14 @@ function schemaStaand(d) {
     <text x="264" y="590" class="t-kop">${ww ? "warm water" : "verwarming"}</text>
     <circle class="knoop" cx="165" cy="540" r="6"/>
 
-    <rect class="vat ${leg ? "legionella" : ""}" x="148" y="610" width="104" height="210" rx="22"
+    <rect class="vat ${leg ? "legionella" : d.zon ? "zon" : ""}" x="148" y="610" width="104" height="210" rx="22"
       style="fill:color-mix(in srgb, ${schemaWaterKleur(d.boiler)} 22%, var(--wp-kaart))"/>
     ${schemaSlang("M235 660 L180 676 L230 694 L180 712 L230 730 L180 748 L230 766 L180 780", ww, p, "sch-spiraal-s")}
     <text x="264" y="640" class="t-kop">Warmwaterboiler</text>
     <text x="264" y="676" class="t-groot">${fmt(d.boiler, 1)}<tspan class="t-label"> °C</tspan></text>
     <text x="264" y="698" class="t-sub">${d.boilerDoel === null ? "" : `doel ${graden(d.boilerDoel, 0)}`}</text>
-    ${leg ? `<text x="264" y="724" class="t-leg">legionella tot ${leg}</text>` : ""}
+    ${leg ? `<text x="264" y="724" class="t-leg">legionella tot ${leg}</text>`
+      : d.zon ? `<text x="264" y="724" class="t-zon">zonnebuffer tot ${graden(d.zon, 0)}</text>` : ""}
 
     <rect class="vloer" x="30" y="850" width="340" height="110" rx="10"/>
     ${schemaSlang("M360 865 H45 V885 H355 V905 H45 V925 H355 V945 H45", cv, p, "sch-vv-s")}
@@ -1157,6 +1161,7 @@ class WarmtepompPanel extends HTMLElement {
       fan1: ventilator("ventilator_1"),
       fan2: ventilator("ventilator_2"),
       leg: w.lopend ? this._tijd(w.lopend.einde) : null,
+      zon: w.zon,
     };
     const staand = (this._main?.clientWidth || 0) < SCHEMA_STAAND_PX;
     return `
@@ -1191,6 +1196,7 @@ class WarmtepompPanel extends HTMLElement {
     const warmteW = warmteEigen ?? (opbrengstKw !== null && vermogen !== null ? opbrengstKw * 1000 + vermogen : null);
     const copNu = draait && warmteW !== null && vermogen > 0 ? warmteW / vermogen : null;
     const lopend = this._data.lopend;
+    const zon = this._zonnebufferTemp();
 
     const reden = [
       detail ? detail.charAt(0).toUpperCase() + detail.slice(1) : "",
@@ -1203,6 +1209,7 @@ class WarmtepompPanel extends HTMLElement {
         <div class="rij">
           <span class="pil" style="--kleur:${soortKleur}">${esc(soortNaam)}</span>
           ${lopend ? `<span class="chip legionella">legionellarun tot ${this._tijd(lopend.einde)}</span>` : ""}
+          ${!lopend && zon !== null ? `<span class="chip zon">zonnebuffer tot ${graden(zon, 0)}</span>` : ""}
         </div>
         <p class="reden">${esc(reden || (soort === "standby" ? "De warmtepomp staat stil." : ""))}</p>
         ${this._integraalRegel()}
@@ -1211,7 +1218,7 @@ class WarmtepompPanel extends HTMLElement {
       ${this._installatie({
         soort, draait, compressor, buiten, aanvoer, aanvoerWens, retour, deltaT,
         vermogen, warmte: draait ? warmteW : warmteW === null ? null : 0, cop: copNu,
-        boiler, boilerDoel, binnen, binnenWens: wens, lopend, buitenGem, vocht, dauw,
+        boiler, boilerDoel, binnen, binnenWens: wens, lopend, buitenGem, vocht, dauw, zon,
       })}
 
       ${this._regelingKaart()}
@@ -1364,6 +1371,58 @@ class WarmtepompPanel extends HTMLElement {
     if (waarde === null) return "–";
     const eenheid = st?.attributes?.unit_of_measurement;
     return `${fmt(waarde, decimalen)}${eenheid ? ` <small>${esc(eenheid)}</small>` : ""}`;
+  }
+
+  // Doeltemperatuur van de lopende zonnebuffer (live uit de binaire sensor), of null.
+  _zonnebufferTemp() {
+    const st = this._st(EIGEN.zonnebuffer);
+    if (st?.state !== "on") return null;
+    return getal(st.attributes?.temperatuur) ?? this._data?.zonnebuffer?.temperatuur ?? null;
+  }
+
+  // Zonnebuffer: loopt hij, en zo niet, waarom niet.
+  _zonnebufferKaart() {
+    const z = this._data?.zonnebuffer;
+    if (!z) return "";
+    const temp = this._zonnebufferTemp();
+    const grens = graden(z.temperatuur - 8, 0);
+    const WACHT = {
+      geen_overschot: `Wacht op minstens ${fmt(z.overschot_w)} W teruglevering, 10 minuten lang.`,
+      auto: "De auto gaat voor: hij is aangesloten en nog niet op zijn laaddoel.",
+      boiler_warm: `De boiler is nog warm genoeg (boven ${grens}).`,
+      vandaag_al: "Vandaag heeft de buffer al gedraaid.",
+      legionellarun: "Er loopt een legionellarun.",
+    };
+    const KLAAR = {
+      op_temperatuur: "op temperatuur",
+      geen_overschot: "overschot weg",
+      auto: "auto ging voor",
+      max_duur: "maximale duur",
+      legionellarun: "legionellarun nam over",
+      uitgezet: "uitgezet",
+    };
+    let kop;
+    let tekst;
+    if (!z.aan) {
+      kop = "Uit";
+      tekst = "Zet de zonnebuffer aan en koppel de slimme meter in de opties van de integratie.";
+    } else if (temp !== null) {
+      kop = `Loopt · boiler naar ${graden(temp, 0)}`;
+      tekst = "Daarna terug naar de normale temperatuur. Stopt als het overschot een kwartier weg is of de auto gaat laden.";
+    } else {
+      kop = "Wacht";
+      tekst = WACHT[z.reden] || WACHT.geen_overschot;
+    }
+    const l = z.laatste;
+    const vorige = l
+      ? `<p class="sub">Vorige buffer ${this._dag(l.start)} ${this._tijd(l.start)}–${this._tijd(l.einde)}: ${l.hoogste === null || l.hoogste === undefined ? "hoogste temperatuur onbekend" : `hoogste ${graden(l.hoogste, 0)}`} · ${esc(KLAAR[l.reden] || l.reden)}</p>`
+      : "";
+    return `<section class="kaart ${temp !== null ? "zon-kaart" : ""}">
+      <div class="label">Zonnebuffer</div>
+      <div class="middel">${esc(kop)}</div>
+      <p class="sub">${esc(tekst)}</p>
+      ${vorige}
+    </section>`;
   }
 
   // Lopende of volgende run, plus de vorige. Met `knop` een stopknop.
@@ -2116,11 +2175,15 @@ class WarmtepompPanel extends HTMLElement {
       <p class="sub uitleg">Tijdens een run zet de integratie de gewenste boilertemperatuur op de doeltemperatuur en na afloop terug op de waarde van daarvoor. Stond de boiler bij de start al op runtemperatuur, dan gaat hij terug naar ${graden(d.normale_temperatuur, 0)}.</p>
       ${!d.lopend && d.laatste ? this._legionellaKaart(false) : ""}
 
+      <h2 class="tussenkop">Zonnebuffer</h2>
+      ${this._zonnebufferKaart()}
+      <p class="sub uitleg">Bij zonnestroom over zet de integratie de boiler tijdelijk op ${graden(d.zonnebuffer?.temperatuur ?? 60, 0)}, hooguit één keer per dag. Zo valt de gewone opwarmronde later op de dag of de volgende ochtend vaak weg. De auto en een legionellarun gaan voor.</p>
+
       ${this._meldingenKaart()}
 
       <h2 class="tussenkop">Integratie</h2>
       <section class="kaart">
-        <p class="sub">Gekoppelde entiteiten en de normale boilertemperatuur zijn te wijzigen in de opties van de integratie. De huidige waarden staan op het tabblad Status.</p>
+        <p class="sub">Gekoppelde entiteiten, de normale boilertemperatuur en de zonnebuffer zijn te wijzigen in de opties van de integratie. De huidige waarden staan op het tabblad Status.</p>
         <div class="knoppen">
           ${this._hass?.user?.is_admin ? '<button class="knop" data-actie="opties">Opties wijzigen</button>' : ""}
         </div>
@@ -2144,6 +2207,7 @@ const CSS = `
     --wp-net: #7e57c2;
     --wp-doel: #f57c00;
     --wp-legionella: #e8543a;
+    --wp-zon: #f2a900;
     --wp-groen: var(--success-color, #2fb46e);
     --wp-rand: var(--divider-color, rgba(127,127,127,.25));
     --wp-kaart: var(--card-background-color, var(--ha-card-background, #fff));
@@ -2226,6 +2290,8 @@ const CSS = `
   .chip.goed { background: color-mix(in srgb, var(--wp-groen) 18%, transparent); color: var(--wp-groen); }
   .chip.waarschuwing { background: color-mix(in srgb, var(--warning-color, #e6a100) 20%, transparent); color: var(--warning-color, #b07800); }
   .chip.legionella { background: color-mix(in srgb, var(--wp-legionella) 18%, transparent); color: var(--wp-legionella); }
+  .chip.zon { background: color-mix(in srgb, var(--wp-zon) 20%, transparent); color: color-mix(in srgb, var(--wp-zon) 75%, var(--primary-text-color)); }
+  .zon-kaart { border-color: var(--wp-zon); }
   .stip { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 
 
@@ -2357,6 +2423,7 @@ const CSS = `
   .schema .t-kop { font-size: 14px; font-weight: 500; fill: var(--primary-text-color); }
   .schema .t-muur { font-size: 11px; letter-spacing: .08em; fill: var(--secondary-text-color); }
   .schema .t-leg { font-size: 12px; font-weight: 500; fill: var(--wp-legionella); }
+  .schema .t-zon { font-size: 12px; font-weight: 500; fill: color-mix(in srgb, var(--wp-zon) 75%, var(--primary-text-color)); }
   .schema .m { text-anchor: middle; }
   .schema .e { text-anchor: end; }
   .schema .buis { fill: none; stroke: var(--wp-rust); stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; transition: stroke .4s; }
@@ -2384,6 +2451,7 @@ const CSS = `
   .schema .knoop { fill: var(--wp-water); }
   .schema .vat { stroke: var(--secondary-text-color); stroke-width: 1.5; }
   .schema .vat.legionella { stroke: var(--wp-legionella); stroke-width: 2.5; }
+  .schema .vat.zon { stroke: var(--wp-zon); stroke-width: 2.5; }
   .schema .vloer { fill: color-mix(in srgb, var(--secondary-text-color) 6%, var(--wp-kaart)); stroke: var(--wp-rand); stroke-width: 1.5; }
   @media (prefers-reduced-motion: reduce) {
     .schema .stroom, .schema .draait { animation: none; }

@@ -1,13 +1,17 @@
-"""Voert de legionellaruns uit: boiler omhoog bij de start, terug bij het einde.
+"""Voert de legionellaruns en de zonnebuffer uit.
 
-De toestand (lopende run en de temperatuur van daarvoor) staat in de opslag,
-zodat een herstart midden in een run de boiler daarna toch terugzet.
+Legionella: boiler omhoog bij de start, terug bij het einde. Zonnebuffer:
+boiler tijdelijk warmer zolang er zonnestroom over is (zonnebuffer.py).
+
+De toestand (lopende run of buffer en de temperatuur van daarvoor) staat in de
+opslag, zodat een herstart midden in een run de boiler daarna toch terugzet.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import logging
 from typing import Any
 
@@ -20,6 +24,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_track_point_in_utc_time,
     async_track_state_change_event,
+    async_track_time_interval,
 )
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -27,8 +32,15 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_BOILER,
     CONF_BOILER_DOEL,
+    CONF_BUFFER_OVERSCHOT,
+    CONF_BUFFER_TEMPERATUUR,
+    CONF_LAADDOEL,
+    CONF_LAADPLANNER,
+    CONF_LAADSTAND,
     CONF_MELDING_DIENST,
+    CONF_NETVERMOGEN,
     CONF_NORMALE_TEMPERATUUR,
+    CONF_ZONNEBUFFER,
     MELDING_SOORTEN,
     MELDING_UIT,
     OPSLAG_SLEUTEL,
@@ -38,6 +50,14 @@ from .const import (
 )
 from .legionella import LegionellaRun, Periode, lopende_periode, volgende_periode
 from .meldingen import async_toestellen, ontvangers, opgeschoond, startinstellingen
+from .zonnebuffer import (
+    STANDAARD_OVERSCHOT_W,
+    STANDAARD_TEMPERATUUR,
+    Besluit,
+    Waarneming,
+    Zonnebuffer,
+    auto_heeft_voorrang,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +65,8 @@ _LOGGER = logging.getLogger(__name__)
 OPNIEUW = timedelta(minutes=1)
 # Marge voor "gehaald": de boilersensor rondt af en schommelt.
 GEHAALD_MARGE = 1.0
+# Zo vaak kijkt de zonnebuffer naar de slimme meter.
+ZON_INTERVAL = timedelta(seconds=30)
 
 # Eerste run: overgenomen van de oude planning (zondag 16:00–17:30, 65 °C).
 STANDAARD_RUN = {
@@ -90,6 +112,17 @@ class LegionellaBeheer:
         # Warmte- en stroomtellers (WarmteTeller); gezet in async_setup_entry.
         self.warmte: Any = None
         self._ontkoppel: list[Callable[[], None]] = []
+        # Zonnebuffer: {"start", "temperatuur", "hoogste"} zolang hij loopt.
+        self.buffer: dict[str, Any] | None = None
+        # Dag van de laatste start (ISO) en de laatst afgeronde buffer.
+        self.buffer_dag: str | None = None
+        self.buffer_laatste: dict[str, Any] | None = None
+        # Waarom de buffer nu niet loopt, voor het paneel.
+        self.buffer_reden = ""
+        self._zon = Zonnebuffer(self.buffer_temperatuur, self.buffer_overschot)
+        self._zon_bezig = False
+        # Legionella en zonnebuffer zetten de boiler nooit tegelijk.
+        self._slot = asyncio.Lock()
 
     # -- opslag ---------------------------------------------------------------
 
@@ -109,6 +142,9 @@ class LegionellaBeheer:
         self.laatste = data.get("laatste")
         if (tot := data.get("overslaan_tot")) is not None:
             self.overslaan_tot = dt_util.parse_datetime(tot)
+        self.buffer = data.get("buffer")
+        self.buffer_dag = data.get("buffer_dag")
+        self.buffer_laatste = data.get("buffer_laatste")
         if "meldingen" in data:
             self.meldingen = opgeschoond(data["meldingen"], MELDING_SOORTEN)
         elif self._start_meldingen():
@@ -133,6 +169,9 @@ class LegionellaBeheer:
             "laatste": self.laatste,
             "overslaan_tot": _iso(self.overslaan_tot),
             "meldingen": self.meldingen,
+            "buffer": self.buffer,
+            "buffer_dag": self.buffer_dag,
+            "buffer_laatste": self.buffer_laatste,
         }
 
     async def _async_bewaar(self) -> None:
@@ -148,6 +187,10 @@ class LegionellaBeheer:
             )
         )
         self.hass.async_create_task(self.async_evalueer(), eager_start=True)
+        if self.zonnebuffer_aan or self.buffer is not None:
+            self._ontkoppel.append(
+                async_track_time_interval(self.hass, self._zon_tik, ZON_INTERVAL)
+            )
 
     @callback
     def async_stop(self) -> None:
@@ -160,15 +203,18 @@ class LegionellaBeheer:
 
     @callback
     def _boiler_gewijzigd(self, event: Event[EventStateChangedData]) -> None:
-        if self.lopend is None or (state := event.data["new_state"]) is None:
+        if (state := event.data["new_state"]) is None:
             return
         temp = _getal(state.state)
         if temp is None:
             return
-        if self.lopend.get("hoogste") is None or temp > self.lopend["hoogste"]:
-            self.lopend["hoogste"] = temp
-            self._store.async_delay_save(self._opslag_data, 60)
-            async_dispatcher_send(self.hass, SIGNAAL_BIJGEWERKT)
+        for toestand in (self.lopend, self.buffer):
+            if toestand is None:
+                continue
+            if toestand.get("hoogste") is None or temp > toestand["hoogste"]:
+                toestand["hoogste"] = temp
+                self._store.async_delay_save(self._opslag_data, 60)
+                async_dispatcher_send(self.hass, SIGNAAL_BIJGEWERKT)
 
     # -- instellingen -----------------------------------------------------------
 
@@ -177,6 +223,21 @@ class LegionellaBeheer:
         return float(
             self.entry.options.get(CONF_NORMALE_TEMPERATUUR, STANDAARD_NORMALE_TEMPERATUUR)
         )
+
+    @property
+    def zonnebuffer_aan(self) -> bool:
+        """Aan in de opties én de slimme meter is gekoppeld."""
+        return bool(self.entry.options.get(CONF_ZONNEBUFFER, True)) and bool(
+            self.entry.data.get(CONF_NETVERMOGEN)
+        )
+
+    @property
+    def buffer_temperatuur(self) -> float:
+        return float(self.entry.options.get(CONF_BUFFER_TEMPERATUUR, STANDAARD_TEMPERATUUR))
+
+    @property
+    def buffer_overschot(self) -> float:
+        return float(self.entry.options.get(CONF_BUFFER_OVERSCHOT, STANDAARD_OVERSCHOT_W))
 
     async def async_meldingen(self) -> dict[str, Any]:
         """Telefoons en soorten meldingen, voor het paneel."""
@@ -234,6 +295,10 @@ class LegionellaBeheer:
 
     async def async_evalueer(self) -> None:
         """Breng de boiler in lijn met de planning en plan het volgende moment."""
+        async with self._slot:
+            await self._async_evalueer()
+
+    async def _async_evalueer(self) -> None:
         nu = dt_util.now()
         if self.overslaan_tot is not None and nu >= self.overslaan_tot:
             self.overslaan_tot = None
@@ -254,7 +319,12 @@ class LegionellaBeheer:
             and self.lopend["temperatuur"] == periode.temperatuur
         ):
             return True
-        if self.lopend is None:
+        # Neemt de run het over van de zonnebuffer, dan daarna terug naar de
+        # normale temperatuur, niet naar die van de buffer.
+        overname = self.lopend is None and self.buffer is not None
+        if overname:
+            vorige = self.normale_temperatuur
+        elif self.lopend is None:
             huidig = self._boiler_doel()
             # Staat de boiler al op runtemperatuur (bijv. na een storing), dan
             # na afloop terug naar de normale temperatuur, niet naar deze waarde.
@@ -267,6 +337,8 @@ class LegionellaBeheer:
             vorige = self.lopend["vorige"]
         if not await self._async_zet(periode.temperatuur):
             return False
+        if overname:
+            self._buffer_klaar(dt_util.now(), "legionellarun")
         nieuw = self.lopend is None
         self.lopend = {
             "run_id": periode.run_id,
@@ -347,6 +419,119 @@ class LegionellaBeheer:
 
         self._timer = async_track_point_in_utc_time(self.hass, _afgaan, dt_util.as_utc(moment))
 
+    # -- zonnebuffer --------------------------------------------------------------
+
+    @callback
+    def _zon_tik(self, _: datetime | None = None) -> None:
+        if self._zon_bezig:
+            return
+        self._zon_bezig = True
+
+        async def _tik() -> None:
+            try:
+                await self.async_zon_evalueer()
+            finally:
+                self._zon_bezig = False
+
+        self.hass.async_create_task(_tik())
+
+    async def async_zon_evalueer(self) -> None:
+        """Start of stop de zonnebuffer op grond van meter, auto en boiler."""
+        async with self._slot:
+            await self._async_zon_evalueer()
+
+    async def _async_zon_evalueer(self) -> None:
+        nu = dt_util.now()
+        if self.buffer is not None and not self.zonnebuffer_aan:
+            if await self._async_zet(self.normale_temperatuur):
+                self._buffer_klaar(nu, "uitgezet")
+                await self._async_bijgewerkt()
+            return
+        if not self.zonnebuffer_aan:
+            return
+        waarneming = Waarneming(
+            nu=nu,
+            net_w=self._net_w(),
+            boiler=_getal(self._state(CONF_BOILER)),
+            auto_voorrang=self._auto_voorrang(),
+            legionella=self.lopend is not None or self._periode_nu(nu) is not None,
+        )
+        sinds = None if self.buffer is None else dt_util.parse_datetime(self.buffer["start"])
+        dag = None if self.buffer_dag is None else date.fromisoformat(self.buffer_dag)
+        besluit, reden = self._zon.beoordeel(waarneming, sinds, dag)
+        if besluit == Besluit.START:
+            if not await self._async_zet(self.buffer_temperatuur):
+                return
+            self.buffer = {
+                "start": nu.isoformat(),
+                "temperatuur": self.buffer_temperatuur,
+                "hoogste": waarneming.boiler,
+            }
+            self.buffer_dag = nu.date().isoformat()
+            self.buffer_reden = ""
+            _LOGGER.info(
+                "Zonnebuffer gestart: boiler naar %s °C (teruglevering %s W)",
+                self.buffer_temperatuur,
+                waarneming.net_w,
+            )
+            await self._async_bijgewerkt()
+        elif besluit == Besluit.STOP:
+            # Bij een legionellarun zet die de boiler zelf; zie _async_start_of_bijwerken.
+            if reden == "legionellarun":
+                return
+            if not await self._async_zet(self.normale_temperatuur):
+                return
+            self._buffer_klaar(nu, reden)
+            await self._async_bijgewerkt()
+        elif self.buffer is None and reden != self.buffer_reden:
+            self.buffer_reden = reden
+            async_dispatcher_send(self.hass, SIGNAAL_BIJGEWERKT)
+
+    def _buffer_klaar(self, nu: datetime, reden: str) -> None:
+        assert self.buffer is not None
+        self.buffer_laatste = {**self.buffer, "einde": nu.isoformat(), "reden": reden}
+        _LOGGER.info(
+            "Zonnebuffer klaar (%s), hoogste boilertemperatuur %s °C",
+            reden,
+            self.buffer.get("hoogste"),
+        )
+        self.buffer = None
+        self.buffer_reden = reden
+
+    async def _async_bijgewerkt(self) -> None:
+        await self._async_bewaar()
+        async_dispatcher_send(self.hass, SIGNAAL_BIJGEWERKT)
+
+    def _net_w(self) -> float | None:
+        """Vermogen op de slimme meter in W; positief = afname."""
+        entity_id = self.entry.data.get(CONF_NETVERMOGEN)
+        state = self.hass.states.get(entity_id) if entity_id else None
+        waarde = _getal(state.state) if state is not None else None
+        if waarde is None:
+            return None
+        attributen = getattr(state, "attributes", {}) or {}
+        if attributen.get("unit_of_measurement") == "kW":
+            waarde *= 1000
+        return waarde
+
+    def _auto_voorrang(self) -> bool:
+        entity_id = self.entry.data.get(CONF_LAADPLANNER)
+        aangesloten: bool | None = None
+        gast = False
+        state = self.hass.states.get(entity_id) if entity_id else None
+        if state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            attributen = getattr(state, "attributes", {}) or {}
+            if isinstance(waarde := attributen.get("auto_aangesloten"), bool):
+                aangesloten = waarde
+            gast = bool(attributen.get("gast"))
+        return auto_heeft_voorrang(
+            laadplanner_bekend=bool(entity_id),
+            aangesloten=aangesloten,
+            gast=gast,
+            laadstand=_getal(self._state(CONF_LAADSTAND)),
+            laaddoel=_getal(self._state(CONF_LAADDOEL)),
+        )
+
     # -- hulpjes ----------------------------------------------------------------
 
     def volgende(self) -> Periode | None:
@@ -418,4 +603,13 @@ class LegionellaBeheer:
                 "temperatuur": volgende.temperatuur,
             },
             "normale_temperatuur": self.normale_temperatuur,
+            "zonnebuffer": {
+                "aan": self.zonnebuffer_aan,
+                "temperatuur": self.buffer_temperatuur,
+                "overschot_w": self.buffer_overschot,
+                "lopend": self.buffer,
+                "laatste": self.buffer_laatste,
+                "reden": self.buffer_reden,
+                "vandaag": self.buffer_dag == dt_util.now().date().isoformat(),
+            },
         }

@@ -16,13 +16,17 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er, selector
 
 from .const import (
+    CONF_BUFFER_OVERSCHOT,
+    CONF_BUFFER_TEMPERATUUR,
     CONF_NORMALE_TEMPERATUUR,
+    CONF_ZONNEBUFFER,
     DOMAIN,
     ENTITEIT_VELDEN,
     MINOR_VERSIE,
     STANDAARD_ENTITEITEN,
     STANDAARD_NORMALE_TEMPERATUUR,
 )
+from .zonnebuffer import STANDAARD_OVERSCHOT_W, STANDAARD_TEMPERATUUR
 
 ROLLEN = {rol for rol, _, _ in ENTITEIT_VELDEN}
 
@@ -86,7 +90,7 @@ class WarmtepompConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class WarmtepompOptionsFlow(OptionsFlowWithReload):
-    """Meldingen, normale boilertemperatuur en de gekoppelde entiteiten."""
+    """Normale boilertemperatuur, zonnebuffer en de gekoppelde entiteiten."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         fouten: dict[str, str] = {}
@@ -101,6 +105,7 @@ class WarmtepompOptionsFlow(OptionsFlowWithReload):
                 return self.async_create_entry(data=opties)
 
         # Pushmeldingen stel je per telefoon in op het tabblad Instellingen.
+        opties = self.config_entry.options
         schema = vol.Schema(
             {
                 vol.Required(
@@ -111,6 +116,27 @@ class WarmtepompOptionsFlow(OptionsFlowWithReload):
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=35, max=60, step=1, unit_of_measurement="°C",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_ZONNEBUFFER, default=opties.get(CONF_ZONNEBUFFER, True)
+                ): selector.BooleanSelector(),
+                vol.Required(
+                    CONF_BUFFER_TEMPERATUUR,
+                    default=opties.get(CONF_BUFFER_TEMPERATUUR, STANDAARD_TEMPERATUUR),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=52, max=65, step=1, unit_of_measurement="°C",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_BUFFER_OVERSCHOT,
+                    default=opties.get(CONF_BUFFER_OVERSCHOT, STANDAARD_OVERSCHOT_W),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=500, max=10000, step=100, unit_of_measurement="W",
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),

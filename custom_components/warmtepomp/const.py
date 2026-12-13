@@ -43,6 +43,11 @@ CONF_STROOMPRIJS = "stroomprijs"
 CONF_DRIEWEGKLEP = "driewegklep"
 CONF_VENTILATOR_1 = "ventilator_1"
 CONF_VENTILATOR_2 = "ventilator_2"
+# Zonnebuffer: slimme meter en de Laadplanner (de auto gaat voor).
+CONF_NETVERMOGEN = "netvermogen"
+CONF_LAADPLANNER = "laadplanner"
+CONF_LAADSTAND = "laadstand"
+CONF_LAADDOEL = "laaddoel"
 
 # (rol, domeinen, verplicht). Volgorde = volgorde in het formulier.
 ENTITEIT_VELDEN: list[tuple[str, list[str], bool]] = [
@@ -78,6 +83,10 @@ ENTITEIT_VELDEN: list[tuple[str, list[str], bool]] = [
     (CONF_DRIEWEGKLEP, ["sensor"], False),
     (CONF_VENTILATOR_1, ["sensor"], False),
     (CONF_VENTILATOR_2, ["sensor"], False),
+    (CONF_NETVERMOGEN, ["sensor"], False),
+    (CONF_LAADPLANNER, ["sensor"], False),
+    (CONF_LAADSTAND, ["sensor"], False),
+    (CONF_LAADDOEL, ["sensor", "number"], False),
 ]
 
 # Standaardwaarden, gecontroleerd in Home Assistant op 2026-12-06.
@@ -115,13 +124,19 @@ STANDAARD_ENTITEITEN: dict[str, str] = {
     CONF_DRIEWEGKLEP: "sensor.ebusd_hmu00_ebusd_hmu00_threewayvalvestatus",
     CONF_VENTILATOR_1: "sensor.ebusd_hmu00_ebusd_hmu00_fan1sensor_percent3",
     CONF_VENTILATOR_2: "sensor.ebusd_hmu00_ebusd_hmu00_fan2sensor_percent3",
+    # Zonnebuffer, toegevoegd op 2026-12-13.
+    CONF_NETVERMOGEN: "sensor.p1_meter_power",
+    CONF_LAADPLANNER: "sensor.laadplanner_strategie",
+    CONF_LAADSTAND: "sensor.laadplanner_geschatte_laadstand",
+    CONF_LAADDOEL: "sensor.polestar_charging_target_level",
 }
 
 # Versie van de config entry. Per minor version de rollen die erbij kwamen (de
 # migratie vult ze met de standaard als die bestaat) en die vervielen.
-MINOR_VERSIE = 3
+MINOR_VERSIE = 4
 NIEUWE_ROLLEN: dict[int, list[str]] = {
     2: [CONF_DRIEWEGKLEP, CONF_VENTILATOR_1, CONF_VENTILATOR_2],
+    4: [CONF_NETVERMOGEN, CONF_LAADPLANNER, CONF_LAADSTAND, CONF_LAADDOEL],
 }
 VERVALLEN_ROLLEN: dict[int, list[str]] = {
     3: [CONF_DAUWPUNT],
@@ -140,6 +155,10 @@ MELDING_SOORTEN = {
 }
 CONF_NORMALE_TEMPERATUUR = "normale_temperatuur"
 STANDAARD_NORMALE_TEMPERATUUR = 50
+# Zonnebuffer: boiler extra warm op zonnestroom die over is.
+CONF_ZONNEBUFFER = "zonnebuffer"
+CONF_BUFFER_TEMPERATUUR = "buffer_temperatuur"
+CONF_BUFFER_OVERSCHOT = "buffer_overschot"
 
 # Opslag.
 OPSLAG_SLEUTEL = DOMAIN

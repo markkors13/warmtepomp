@@ -42,7 +42,11 @@
           "stroomprijs": "Electricity price (sensor)",
           "driewegklep": "Three-way valve position (sensor)",
           "ventilator_1": "Fan 1 speed (sensor, %)",
-          "ventilator_2": "Fan 2 speed (sensor, %)"
+          "ventilator_2": "Fan 2 speed (sensor, %)",
+          "netvermogen": "Grid power, smart meter (sensor, W; negative = export)",
+          "laadplanner": "Laadplanner: strategy (sensor)",
+          "laadstand": "Car: state of charge (sensor, %)",
+          "laaddoel": "Car: charge target (sensor, %)"
         }
       }
     }
@@ -56,6 +60,9 @@
         "title": "Warmtepomp options",
         "data": {
           "normale_temperatuur": "Normal boiler temperature",
+          "zonnebuffer": "Solar buffer",
+          "buffer_temperatuur": "Solar buffer: boiler temperature",
+          "buffer_overschot": "Solar buffer: minimum export",
           "boiler_doel": "Boiler: target temperature (number)",
           "boiler": "Boiler: temperature (sensor)",
           "status": "Heat pump: status (sensor)",
@@ -87,10 +94,17 @@
           "stroomprijs": "Electricity price (sensor)",
           "driewegklep": "Three-way valve position (sensor)",
           "ventilator_1": "Fan 1 speed (sensor, %)",
-          "ventilator_2": "Fan 2 speed (sensor, %)"
+          "ventilator_2": "Fan 2 speed (sensor, %)",
+          "netvermogen": "Grid power, smart meter (sensor, W; negative = export)",
+          "laadplanner": "Laadplanner: strategy (sensor)",
+          "laadstand": "Car: state of charge (sensor, %)",
+          "laaddoel": "Car: charge target (sensor, %)"
         },
         "data_description": {
-          "normale_temperatuur": "Used after a legionella run when the boiler was already at run temperature when it started."
+          "normale_temperatuur": "Used after a legionella run when the boiler was already at run temperature when it started.",
+          "zonnebuffer": "Heats the boiler extra when solar power is left over. The car goes first: while it is plugged in and below its charge target, the surplus is for the car.",
+          "buffer_temperatuur": "The heat pump only starts when the boiler is 8 °C below this.",
+          "buffer_overschot": "Export needed for 10 minutes before the buffer starts."
         }
       }
     }
@@ -122,6 +136,9 @@
     "binary_sensor": {
       "legionellarun": {
         "name": "Legionella run"
+      },
+      "zonnebuffer": {
+        "name": "Solar buffer"
       }
     }
   }
