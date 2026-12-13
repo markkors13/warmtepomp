@@ -44,9 +44,6 @@ const VERVERS_MS = 60_000;
 const HISTORIE_MS = 5 * 60_000;
 // Lijngrafieken: hooguit twee punten (laagste en hoogste) per zoveel pixels.
 const DUN_PX = 3;
-// Schaal van de boilermeter (°C).
-const BOILER_MIN = 20;
-const BOILER_MAX = 70;
 // Energie-integraal: trend over de laatste minuten (ebusd meet eens per minuut).
 const INTEGRAAL_VENSTER_MS = 8 * 60_000;
 // Bij 0 °min stopt de compressor weer (de integraal is dan weer bijgetrokken).
@@ -198,6 +195,10 @@ const schemaVentilator = (cx, cy, r, pct) => {
 const schemaKlep = (poorten) =>
   poorten.map(([pad, open]) => `<path class="klep ${open ? "open" : ""}" d="${pad}"/>`).join("");
 
+const schemaBuitenGem = (d) => (d.buitenGem === null ? "" : `gem. 24 uur ${graden(d.buitenGem)}`);
+const schemaVocht = (d) => (d.vocht === null ? "" : `luchtvochtigheid ${fmt(d.vocht)}%`);
+const schemaDauw = (d) => (d.dauw === null ? "" : `dauwpunt ${graden(d.dauw)}`);
+
 const schemaCompressor = (d) => (d.compressor === null ? (d.draait ? "aan" : "–") : d.draait ? fmt(d.compressor) : "uit");
 
 function schemaBreed(d) {
@@ -218,8 +219,9 @@ function schemaBreed(d) {
     ${schemaBuis("M540 370 H420", "koud", ww, p)}
     ${schemaBuis("M420 370 H177", "koud", true, p)}
 
-    <text x="135" y="100" class="t-label m">Buiten</text>
-    <text x="135" y="126" class="t-waarde m">${graden(d.buiten)}</text>
+    <text x="135" y="84" class="t-label m">Buiten</text>
+    <text x="135" y="110" class="t-waarde m">${graden(d.buiten)}</text>
+    <text x="135" y="129" class="t-sub m">${schemaBuitenGem(d)}</text>
     <rect class="kast" x="30" y="140" width="210" height="270" rx="14"/>
     <text x="40" y="160" class="t-sub">aroTHERM plus 125/6</text>
     ${schemaVentilator(95, 222, 44, d.fan1)}
@@ -262,6 +264,8 @@ function schemaBreed(d) {
     <text x="835" y="356" class="t-kop m">Vloerverwarming</text>
     <text x="835" y="380" class="t-label m">Woonkamer <tspan class="t-kop">${graden(d.binnen)}</tspan></text>
     <text x="835" y="400" class="t-sub m">${d.binnenWens === null ? "" : `wens ${graden(d.binnenWens, 0)}`}</text>
+    <text x="835" y="418" class="t-sub m">${schemaVocht(d)}</text>
+    <text x="835" y="436" class="t-sub m">${schemaDauw(d)}</text>
   </svg>`;
 }
 
@@ -271,7 +275,7 @@ function schemaStaand(d) {
   const { ww, p, draait, leg } = d;
   const cv = !ww;
   return `
-  <svg class="schema" viewBox="-10 0 420 1022" role="img" aria-label="Installatieschema warmtepomp">
+  <svg class="schema" viewBox="-10 0 420 1040" role="img" aria-label="Installatieschema warmtepomp">
     <defs>${schemaVerloop("sch-vv-s", 0, 865, 0, 945)}${schemaVerloop("sch-spiraal-s", 0, 660, 0, 780)}${schemaVerloop("sch-cond-s", 235, 0, 165, 0)}</defs>
 
     ${schemaBuis("M235 278 V540", "warm", true, p)}
@@ -292,6 +296,7 @@ function schemaStaand(d) {
 
     <text x="96" y="44" class="t-label e">Buiten</text>
     <text x="96" y="68" class="t-waarde e">${graden(d.buiten)}</text>
+    <text x="96" y="86" class="t-sub e">${schemaBuitenGem(d)}</text>
     <text x="96" y="112" class="t-label e">Compressor</text>
     <text x="96" y="136" class="t-waarde e">${schemaCompressor(d)}</text>
     <text x="304" y="44" class="t-label">Opgenomen</text>
@@ -330,6 +335,7 @@ function schemaStaand(d) {
     ${schemaSlang("M360 865 H45 V885 H355 V905 H45 V925 H355 V945 H45", cv, p, "sch-vv-s")}
     <text x="200" y="990" class="t-kop m">Vloerverwarming</text>
     <text x="200" y="1012" class="t-label m">Woonkamer <tspan class="t-kop">${graden(d.binnen)}</tspan>${d.binnenWens === null ? "" : ` · wens ${graden(d.binnenWens, 0)}`}</text>
+    <text x="200" y="1032" class="t-sub m">${[schemaVocht(d), schemaDauw(d)].filter(Boolean).join(" · ")}</text>
   </svg>`;
 }
 
@@ -669,11 +675,13 @@ class WarmtepompPanel extends HTMLElement {
     return noemer ? (teller / noemer) * 60_000 : null;
   }
 
-  // Waarde met pijl, en wanneer de compressor naar verwachting start of stopt.
-  _integraalTegel() {
+  // Regel in de statuskaart: waarde met pijl, en wanneer de compressor naar
+  // verwachting start of stopt.
+  _integraalRegel() {
     const waarde = this._rolGetal("integraal");
     const start = this._rolGetal("integraal_start");
     const helling = waarde === null ? null : this._integraalTrend();
+    if (waarde === null) return "";
     const startTekst = start === null ? "" : `start bij ${fmt(start)}`;
     let pijl = "";
     let sub = startTekst;
@@ -687,7 +695,11 @@ class WarmtepompPanel extends HTMLElement {
     } else if (helling !== null) {
       pijl = '<span class="trend" title="stabiel" aria-label="stabiel">▶</span>';
     }
-    return this._tegel("Energie-integraal", `${this._metEenheid("integraal", 0)}${pijl}`, sub);
+    return `<div class="integraal">
+          <span class="label">Energie-integraal</span>
+          <span class="middel">${this._metEenheid("integraal", 0)}${pijl}</span>
+          ${sub ? `<span class="sub">${sub}</span>` : ""}
+        </div>`;
   }
 
   // Geschiedenis voor de grafieken; hooguit eens per vijf minuten opnieuw.
@@ -1168,7 +1180,6 @@ class WarmtepompPanel extends HTMLElement {
     const aanvoerWens = this._rolGetal("aanvoer_wens");
     const retour = this._rolGetal("retour");
     const deltaT = this._rolGetal("delta_t") ?? (aanvoer !== null && retour !== null ? aanvoer - retour : null);
-    const prijs = this._rolGetal("stroomprijs");
     const draait = compressor !== null ? compressor > 0 : vermogen !== null && vermogen > 100;
     const warmteW = warmteEigen ?? (opbrengstKw !== null && vermogen !== null ? opbrengstKw * 1000 + vermogen : null);
     const copNu = draait && warmteW !== null && vermogen > 0 ? warmteW / vermogen : null;
@@ -1180,46 +1191,21 @@ class WarmtepompPanel extends HTMLElement {
       draait && warmteW !== null ? `${vermogenTekst(warmteW, 1)} warmte` : "",
     ].filter(Boolean).join(" · ");
 
-    const vochtRegel = vocht === null ? "" : `<div class="sub">Luchtvochtigheid ${fmt(vocht)}%${dauw === null ? "" : ` · dauwpunt ${graden(dauw)}`}</div>`;
-
     return `
-      <section class="kaart held">
-        ${this._meter(boiler, boilerDoel, lopend)}
-        <div class="held-info">
-          <div class="label">Woonkamer</div>
-          <div class="groot">${fmt(binnen, 1)} <small>°C</small></div>
-          ${wens === null ? "" : `<div class="sub">Wenstemperatuur ${graden(wens, 0)}</div>`}
-          <div class="label boven">Buiten</div>
-          <div class="middel">${graden(buiten)}</div>
-          ${buitenGem === null ? "" : `<div class="sub">Gemiddeld 24 uur ${graden(buitenGem)}</div>`}
-          ${vochtRegel}
-        </div>
-      </section>
-
       <section class="kaart">
         <div class="rij">
           <span class="pil" style="--kleur:${soortKleur}">${esc(soortNaam)}</span>
           ${lopend ? `<span class="chip legionella">legionellarun tot ${this._tijd(lopend.einde)}</span>` : ""}
         </div>
         <p class="reden">${esc(reden || (soort === "standby" ? "De warmtepomp staat stil." : ""))}</p>
+        ${this._integraalRegel()}
       </section>
 
       ${this._installatie({
         soort, draait, compressor, buiten, aanvoer, aanvoerWens, retour, deltaT,
         vermogen, warmte: draait ? warmteW : warmteW === null ? null : 0, cop: copNu,
-        boiler, boilerDoel, binnen, binnenWens: wens, lopend,
+        boiler, boilerDoel, binnen, binnenWens: wens, lopend, buitenGem, vocht, dauw,
       })}
-
-      <section class="raster">
-        ${this._tegel("Aanvoer", graden(aanvoer), aanvoerWens ? `wens ${graden(aanvoerWens)}` : "", "var(--wp-warm)")}
-        ${this._tegel("Retour", graden(retour), deltaT === null ? "" : `ΔT ${fmt(deltaT, 1)} °C`)}
-        ${this._tegel("Vermogen", vermogenTekst(vermogen), prijs !== null && vermogen !== null ? `€ ${fmt((vermogen / 1000) * prijs, 2)} per uur` : "")}
-        ${this._tegel("COP nu", copNu === null ? "–" : fmt(copNu, 1), this._copMaand())}
-        ${this._tegel("Compressor", compressor === null ? "–" : fmt(compressor), "toerental")}
-        ${this._tegel("Doorstroming", this._metEenheid("doorstroming", 0), "")}
-        ${this._tegel("Systeemdruk", this._metEenheid("druk", 1), "")}
-        ${this._integraalTegel()}
-      </section>
 
       ${this._regelingKaart()}
 
@@ -1371,58 +1357,6 @@ class WarmtepompPanel extends HTMLElement {
     if (waarde === null) return "–";
     const eenheid = st?.attributes?.unit_of_measurement;
     return `${fmt(waarde, decimalen)}${eenheid ? ` <small>${esc(eenheid)}</small>` : ""}`;
-  }
-
-  _copMaand() {
-    // Eigen COP van vandaag, als de dagstatistieken er al zijn.
-    if (this._cop?.periode === "dag") {
-      const vandaag = new Date();
-      vandaag.setHours(0, 0, 0, 0);
-      const p = this._copLijst().find((q) => q.start === vandaag.getTime());
-      if (p?.cop.totaal != null) return `vandaag ${fmt(p.cop.totaal, 1)}`;
-    }
-    const verw = this._rolGetal("cop_verwarming");
-    const ww = this._rolGetal("cop_warm_water");
-    const delen = [verw === null ? "" : `verw. ${fmt(verw, 1)}`, ww === null ? "" : `ww ${fmt(ww, 1)}`].filter(Boolean);
-    return delen.length ? `maand: ${delen.join(" · ")}` : "";
-  }
-
-  _meter(boiler, doel, lopend) {
-    const r = 52;
-    const omtrek = 2 * Math.PI * r;
-    const fractie = (t) => Math.max(0, Math.min(1, (t - BOILER_MIN) / (BOILER_MAX - BOILER_MIN)));
-    const deel = boiler === null ? 0 : fractie(boiler);
-    const doelDeel = doel === null ? 0 : fractie(doel);
-    const streep = (t, klasse) => {
-      const hoek = fractie(t) * 2 * Math.PI - Math.PI / 2;
-      return `<line x1="${60 + (r - 9) * Math.cos(hoek)}" y1="${60 + (r - 9) * Math.sin(hoek)}" x2="${60 + (r + 9) * Math.cos(hoek)}" y2="${60 + (r + 9) * Math.sin(hoek)}" class="${klasse}"/>`;
-    };
-    // Boog tot de gewenste temperatuur: wat de boiler nog moet opwarmen.
-    const boog =
-      doelDeel > deel
-        ? `<circle cx="60" cy="60" r="${r}" class="meter-doel ${lopend ? "legionella" : ""}" stroke-dasharray="0 ${deel * omtrek} ${(doelDeel - deel) * omtrek} ${omtrek}" transform="rotate(-90 60 60)"/>`
-        : "";
-    const label = `Boiler ${boiler === null ? "onbekend" : fmt(boiler) + " graden"}${doel === null ? "" : `, gewenst ${fmt(doel)} graden`}`;
-    return `
-      <div class="meter-blok">
-        <svg class="meter" viewBox="0 0 120 120" role="img" aria-label="${label}">
-          <circle cx="60" cy="60" r="${r}" class="meter-bak"/>
-          ${boog}
-          ${deel > 0 ? `<circle cx="60" cy="60" r="${r}" class="meter-vulling" stroke-dasharray="${deel * omtrek} ${omtrek}" transform="rotate(-90 60 60)"/>` : ""}
-          ${doel === null ? "" : streep(doel, `meter-doelstreep ${lopend ? "legionella" : ""}`)}
-          <text x="60" y="62" class="meter-getal">${boiler === null ? "–" : fmt(boiler)}<tspan class="meter-pct">°C</tspan></text>
-          <text x="60" y="82" class="meter-label">boiler</text>
-        </svg>
-        ${doel === null ? "" : `<div class="sub midden"><i class="stip" style="background:${lopend ? "var(--wp-legionella)" : "var(--wp-doel)"}"></i> Gewenst ${graden(doel, 0)}</div>`}
-      </div>`;
-  }
-
-  _tegel(label, waarde, sub, kleur) {
-    return `<div class="tegel">
-      <div class="label">${kleur ? `<i class="stip" style="background:${kleur}"></i>` : ""}${label}</div>
-      <div class="middel">${waarde}</div>
-      ${sub ? `<div class="sub">${sub}</div>` : ""}
-    </div>`;
   }
 
   // Lopende of volgende run, plus de vorige. Met `knop` een stopknop.
@@ -2287,20 +2221,12 @@ const CSS = `
   .chip.legionella { background: color-mix(in srgb, var(--wp-legionella) 18%, transparent); color: var(--wp-legionella); }
   .stip { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 
-  .held { display: grid; grid-template-columns: minmax(120px, 160px) 1fr; gap: 16px; align-items: center; }
-  .meter { width: 100%; height: auto; display: block; }
-  .meter-bak { fill: none; stroke: var(--wp-rand); stroke-width: 10; }
-  .meter-vulling { fill: none; stroke: var(--wp-water); stroke-width: 10; stroke-linecap: round; transition: stroke-dasharray .6s; }
-  .meter-doel { fill: none; stroke: var(--wp-doel); stroke-width: 10; stroke-linecap: round; opacity: .45; transition: stroke-dasharray .6s; }
-  .meter-doel.legionella { stroke: var(--wp-legionella); }
-  .meter-doelstreep { stroke: var(--wp-doel); stroke-width: 3; stroke-linecap: round; }
-  .meter-doelstreep.legionella { stroke: var(--wp-legionella); }
-  .meter-getal { text-anchor: middle; font-size: 28px; font-weight: 500; fill: var(--primary-text-color); }
-  .meter-pct { font-size: 13px; }
-  .meter-label { text-anchor: middle; font-size: 11px; fill: var(--secondary-text-color); }
 
-  .raster { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
-  .tegel { background: var(--wp-kaart); border: 1px solid var(--wp-rand); border-radius: var(--ha-card-border-radius, 12px); padding: 12px 14px; }
+  .integraal {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px;
+    margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--wp-rand);
+  }
+  .integraal .sub { margin: 0; }
 
   .knop, .schakelaar, .segment button, .link, .dagen button { -webkit-tap-highlight-color: transparent; }
   .knop {
@@ -2458,7 +2384,6 @@ const CSS = `
 
   @media (min-width: 700px) {
     main { padding: 8px 24px 32px; gap: 16px; }
-    .held { grid-template-columns: 200px 1fr; }
   }
   @media (max-width: 380px) {
     .tabs button, .segment button { font-size: 13px; }
