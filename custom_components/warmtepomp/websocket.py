@@ -1,4 +1,4 @@
-"""Websocket-API voor het paneel: legionellaruns lezen en wijzigen."""
+"""Websocket-API voor het paneel: legionellaruns lezen en wijzigen, ruimteregeling lezen."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
 from .beheer import LegionellaBeheer
-from .const import DOMAIN
+from .const import DOMAIN, REGELING_NAAM
 from .legionella import MAX_TEMPERATUUR, MIN_TEMPERATUUR, LegionellaRun
 
 
@@ -28,6 +28,7 @@ def _niet_geladen(connection: websocket_api.ActiveConnection, msg_id: int) -> No
 @callback
 def async_registreer(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_data)
+    websocket_api.async_register_command(hass, ws_regeling)
     websocket_api.async_register_command(hass, ws_run_bewaren)
     websocket_api.async_register_command(hass, ws_run_verwijderen)
     websocket_api.async_register_command(hass, ws_run_stoppen)
@@ -51,6 +52,29 @@ def ws_data(
         _niet_geladen(connection, msg["id"])
         return
     connection.send_result(msg["id"], beheer.paneel_data())
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/regeling"})
+@callback
+def ws_regeling(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Configuratie van de ruimteregeling-automatisering, ook voor gebruikers zonder
+    beheerdersrechten (automation/config is alleen voor beheerders). Alleen deze ene
+    automatisering: de naam staat vast in REGELING_NAAM."""
+    entity_id = next(
+        (
+            s.entity_id
+            for s in hass.states.async_all("automation")
+            if REGELING_NAAM in (s.name or s.entity_id).lower()
+        ),
+        None,
+    )
+    config = None
+    if entity_id is not None and (component := hass.data.get("automation")) is not None:
+        entiteit = component.get_entity(entity_id)
+        config = getattr(entiteit, "raw_config", None)
+    connection.send_result(msg["id"], {"entity_id": entity_id, "config": config})
 
 
 @websocket_api.websocket_command(

@@ -181,3 +181,6 @@ PANEEL_STATISCH = "/warmtepomp_static"
 SIGNAAL_BIJGEWERKT = f"{DOMAIN}_bijgewerkt"
 # Signaal voor de warmte- en stroomtellers (eens per halve minuut).
 SIGNAAL_WARMTE = f"{DOMAIN}_warmte"
+
+# Automatisering die de kamermodulatie omzet; het paneel toont haar regels.
+REGELING_NAAM = "ruimteregeling"

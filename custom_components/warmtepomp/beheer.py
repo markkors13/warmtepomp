@@ -51,6 +51,7 @@ from .const import (
 from .legionella import LegionellaRun, Periode, lopende_periode, volgende_periode
 from .meldingen import async_toestellen, ontvangers, opgeschoond, startinstellingen
 from .zonnebuffer import (
+    START_NA,
     STANDAARD_OVERSCHOT_W,
     STANDAARD_TEMPERATUUR,
     Besluit,
@@ -632,6 +633,7 @@ class LegionellaBeheer:
                 "aan": self.zonnebuffer_aan,
                 "temperatuur": self.buffer_temperatuur,
                 "overschot_w": self.buffer_overschot,
+                "wacht_min": round(START_NA.total_seconds() / 60),
                 "lopend": self.buffer,
                 "laatste": self.buffer_laatste,
                 "reden": self.buffer_reden,

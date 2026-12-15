@@ -52,19 +52,191 @@ const DUN_PX = 3;
 const INTEGRAAL_VENSTER_MS = 8 * 60_000;
 // Bij 0 °min stopt de compressor weer (de integraal is dan weer bijgetrokken).
 const INTEGRAAL_STOP = 0;
-// Ruimteregeling: grenzen uit de automatisering "Warmtepomp - ruimteregeling op
-// 24u-buitentemperatuur + verwachting" (8-12-2026). Pas ze daar én hier aan.
-const REGELING = {
-  naam: "ruimteregeling",
-  weer: "weather.open_meteo",
-  logNaam: "Warmtepomp ruimteregeling",
-  minuut: 0, // controle elk uur op deze minuut
-  naarModGem: 4, // 24u-gemiddelde onder …
-  naarModVerw: 3, // … én verwacht minimum onder …
-  terugGem: 7, // terug als 24u-gemiddelde boven …
-  terugMinGem: 4, // … of gemiddelde boven … én
-  terugVerw: 5, // verwacht minimum boven …
-};
+// Ruimteregeling: de automatisering met "ruimteregeling" in de naam. De
+// integratie geeft haar configuratie door (warmtepomp/regeling); het paneel
+// leest daar de grenzen, de logica, de controletijd, de weerentiteit en de
+// logboeknaam uit (zie regelsUitAutomatie en regelingMeta).
+// Zo vaak worden de regels opnieuw uit de automatisering gelezen.
+const REGELS_MS = 5 * 60_000;
+
+// Regels van de ruimteregeling uit de configuratie van de automatisering:
+// per choose-tak die de kamermodulatie omzet (select.select_option) de
+// gewenste stand en de voorwaarden als boom. Van templates wordt alleen een
+// vergelijking met fc_min (het verwachte minimum) begrepen; de rest heet
+// "onbekend" en telt als niet vervuld.
+function regelsUitAutomatie(config, selectId) {
+  const regels = [];
+  const lijst = (x) => (x === undefined || x === null ? [] : Array.isArray(x) ? x : [x]);
+  const doelVan = (acties) => {
+    for (const a of lijst(acties)) {
+      if ((a?.action ?? a?.service) !== "select.select_option") continue;
+      const ids = [...lijst(a.target?.entity_id), ...lijst(a.data?.entity_id), ...lijst(a.entity_id)];
+      if (!selectId || ids.length === 0 || ids.includes(selectId)) return a.data?.option ?? null;
+    }
+    return null;
+  };
+  const zoek = (acties) => {
+    for (const a of lijst(acties)) {
+      if (!a || typeof a !== "object") continue;
+      for (const tak of lijst(a.choose)) {
+        const doel = doelVan(tak.sequence);
+        if (doel) {
+          const delen = lijst(tak.conditions).map(knoop);
+          const van = delen.find((d) => d.soort === "stand" && (!selectId || d.entity === selectId));
+          regels.push({ doel, van: van ? van.waarden : null, voorwaarde: { soort: "en", delen } });
+        }
+        zoek(tak.sequence);
+      }
+      for (const sleutel of ["default", "sequence", "then", "else"]) zoek(a[sleutel]);
+    }
+  };
+  const knoop = (c) => {
+    if (typeof c === "string") c = { condition: "template", value_template: c };
+    switch (c?.condition) {
+      case "and":
+        return { soort: "en", delen: lijst(c.conditions).map(knoop) };
+      case "or":
+        return { soort: "of", delen: lijst(c.conditions).map(knoop) };
+      case "not":
+        return { soort: "niet", delen: lijst(c.conditions).map(knoop) };
+      case "state":
+        return { soort: "stand", entity: lijst(c.entity_id)[0], waarden: lijst(c.state).map(String) };
+      case "numeric_state":
+        return { soort: "getal", entity: lijst(c.entity_id)[0], onder: c.below ?? null, boven: c.above ?? null };
+      case "template": {
+        const t = String(c.value_template ?? "");
+        const m = t.match(/fc_min\s*(<=|>=|<|>)\s*(-?\d+(?:[.,]\d+)?)/);
+        if (m) {
+          return {
+            soort: "verwachting",
+            op: m[1],
+            grens: Number(m[2].replace(",", ".")),
+            alsOnbekend: /fc_min\s+is\s+none\s+or\b/.test(t),
+          };
+        }
+        return { soort: "onbekend", tekst: t };
+      }
+      default:
+        return { soort: "onbekend", tekst: String(c?.condition ?? "?") };
+    }
+  };
+  zoek(config?.actions ?? config?.action);
+  return regels;
+}
+
+// Is de voorwaarde nu vervuld? ctx: stand(id), waarde(id), grens(getal of id), fcMin.
+function regelKlopt(n, ctx) {
+  switch (n.soort) {
+    case "en":
+      return n.delen.every((d) => regelKlopt(d, ctx));
+    case "of":
+      return n.delen.some((d) => regelKlopt(d, ctx));
+    case "niet":
+      return !n.delen.some((d) => regelKlopt(d, ctx));
+    case "stand":
+      return n.waarden.includes(String(ctx.stand(n.entity)));
+    case "getal": {
+      const v = ctx.waarde(n.entity);
+      if (v === null) return false;
+      if (n.onder !== null && !(ctx.grens(n.onder) !== null && v < ctx.grens(n.onder))) return false;
+      if (n.boven !== null && !(ctx.grens(n.boven) !== null && v > ctx.grens(n.boven))) return false;
+      return true;
+    }
+    case "verwachting": {
+      if (ctx.fcMin === null) return n.alsOnbekend;
+      const f = ctx.fcMin;
+      return { "<": f < n.grens, "<=": f <= n.grens, ">": f > n.grens, ">=": f >= n.grens }[n.op];
+    }
+    default:
+      return false;
+  }
+}
+
+const OP_WOORD = { "<": "onder", "<=": "hoogstens", ">": "boven", ">=": "minstens" };
+const OP_TEKEN = { "<": "<", "<=": "≤", ">": ">", ">=": "≥" };
+
+// De voorwaarde in gewone taal; de stand van de kamermodulatie zelf laat hij weg.
+// ctx: naam(id), grens(getal of id).
+function regelTekst(n, ctx) {
+  const grensTekst = (g) => {
+    const v = ctx.grens(g);
+    return v === null ? `de waarde van ${g}` : `${fmt(v, Number.isInteger(v) ? 0 : 1)} °C`;
+  };
+  // Teksten van de delen; haakjes alleen om een samengesteld deel naast andere delen.
+  const delenTekst = (delen) => {
+    const uit = delen.map((d) => [d, regelTekst(d, ctx)]).filter(([, s]) => s);
+    const samengesteld = (d) => (d.soort === "en" || d.soort === "of") && d.delen.filter((x) => regelTekst(x, ctx)).length > 1;
+    return uit.map(([d, s]) => (uit.length > 1 && samengesteld(d) ? `(${s})` : s));
+  };
+  switch (n.soort) {
+    case "en":
+    case "of":
+      return delenTekst(n.delen).join(n.soort === "en" ? " én " : " of ");
+    case "niet": {
+      const s = delenTekst(n.delen).join(" of ");
+      return s ? `niet ${s}` : "";
+    }
+    case "stand":
+      return "";
+    case "getal": {
+      const naam = ctx.naam(n.entity);
+      if (n.onder !== null && n.boven !== null) return `${naam} tussen ${grensTekst(n.boven)} en ${grensTekst(n.onder)}`;
+      return n.onder !== null ? `${naam} onder ${grensTekst(n.onder)}` : `${naam} boven ${grensTekst(n.boven)}`;
+    }
+    case "verwachting":
+      return `het verwachte minimum ${OP_WOORD[n.op]} ${grensTekst(n.grens)}${n.alsOnbekend ? " (of geen verwachting)" : ""}`;
+    default:
+      return `een voorwaarde die het paneel niet kent`;
+  }
+}
+
+// Alle grenzen van één soort in een regel, als korte tekst ("< 10 °C").
+function regelGrenzen(n, soort, entity) {
+  if (n.soort === "en" || n.soort === "of" || n.soort === "niet") return n.delen.flatMap((d) => regelGrenzen(d, soort, entity));
+  if (n.soort !== soort) return [];
+  if (soort === "verwachting") return [{ teken: OP_TEKEN[n.op], grens: n.grens }];
+  if (entity && n.entity !== entity) return [];
+  const uit = [];
+  if (n.onder !== null) uit.push({ teken: "<", grens: n.onder });
+  if (n.boven !== null) uit.push({ teken: ">", grens: n.boven });
+  return uit;
+}
+// Alle acties van een automatisering, ook die in choose, if, parallel en repeat.
+function alleActies(acties, uit = []) {
+  const lijst = (x) => (x === undefined || x === null ? [] : Array.isArray(x) ? x : [x]);
+  for (const a of lijst(acties)) {
+    if (!a || typeof a !== "object") continue;
+    uit.push(a);
+    for (const tak of lijst(a.choose)) alleActies(tak.sequence, uit);
+    for (const sleutel of ["default", "sequence", "then", "else", "parallel"]) alleActies(a[sleutel], uit);
+    if (a.repeat) alleActies(a.repeat.sequence, uit);
+  }
+  return uit;
+}
+
+// Overige gegevens uit de automatisering: wanneer ze elk uur controleert, welke
+// weerentiteit de verwachting levert en onder welke naam ze in het logboek schrijft.
+function regelingMeta(config) {
+  const lijst = (x) => (x === undefined || x === null ? [] : Array.isArray(x) ? x : [x]);
+  let minuut = null;
+  for (const t of lijst(config?.triggers ?? config?.trigger)) {
+    if ((t?.trigger ?? t?.platform) !== "time_pattern" || t.hours !== undefined) continue;
+    const m = String(t.minutes ?? "").trim();
+    if (/^\d{1,2}$/.test(m) && Number(m) < 60) {
+      minuut = Number(m);
+      break;
+    }
+  }
+  const acties = alleActies(config?.actions ?? config?.action);
+  const dienst = (naam) => acties.find((a) => (a.action ?? a.service) === naam);
+  const weerActie = dienst("weather.get_forecasts");
+  const weer = weerActie
+    ? [...lijst(weerActie.target?.entity_id), ...lijst(weerActie.data?.entity_id), ...lijst(weerActie.entity_id)][0] || null
+    : null;
+  const logNaam = dienst("logbook.log")?.data?.name ?? null;
+  return { minuut, weer: typeof weer === "string" && weer.startsWith("weather.") ? weer : null, logNaam };
+}
+// Einde regels ruimteregeling.
 const VERWACHTING_MS = 15 * 60_000;
 const STANDEN = {
   modulating: ["Modulerend", "var(--wp-koel)", "de kamertemperatuur stuurt de aanvoertemperatuur bij"],
@@ -404,7 +576,7 @@ const SCROLL_RUST_MS = 400;
 // het paneel bij elk bezoek opnieuw aan. Zo staat alles er meteen en wordt
 // alleen ververst wat verouderd is.
 const GEHEUGEN = {};
-const BEWAARD = ["_data", "_historie", "_verbruik", "_graaddag", "_integraal", "_integraalGeladen", "_verwachting", "_regelingLog"];
+const BEWAARD = ["_data", "_historie", "_verbruik", "_graaddag", "_integraal", "_integraalGeladen", "_verwachting", "_regelingLog", "_regelingRegels"];
 
 const foutTekst = (err) =>
   err?.message || err?.error?.message || (typeof err === "object" ? JSON.stringify(err) : String(err));
@@ -568,12 +740,31 @@ class WarmtepompPanel extends HTMLElement {
     this._achtergrondRender();
   }
 
-  // Weersverwachting (uurlijks) en de laatste omschakeling uit het logboek.
+  // Regels uit de automatisering, weersverwachting (uurlijks) en de laatste
+  // omschakeling uit het logboek.
   async _laadRegeling() {
     if (this._regelingBezig || !this._data) return;
     this._regelingBezig = true;
     let veranderd = false;
     try {
+      const r = this._regelingRegels;
+      if (!r || Date.now() - r.geladen > REGELS_MS) {
+        try {
+          const ruw = await this._hass.callWS({ type: "warmtepomp/regeling" });
+          const regels = ruw?.config ? regelsUitAutomatie(ruw.config, this._extern("kamermodulatie")) : [];
+          this._regelingRegels = {
+            auto: ruw?.entity_id || null,
+            geladen: Date.now(),
+            regels,
+            meta: regelingMeta(ruw?.config),
+            fout: !ruw?.entity_id ? null : !ruw.config ? "configuratie niet beschikbaar" : regels.length ? null : "geen omschakeling van de kamermodulatie gevonden",
+          };
+        } catch (err) {
+          if (verbindingWeg(err)) return;
+          this._regelingRegels = { auto: r?.auto ?? null, geladen: Date.now(), regels: r?.regels || [], meta: r?.meta || regelingMeta(null), fout: foutTekst(err) };
+        }
+        veranderd = true;
+      }
       const weer = this._weerEntiteit();
       if (weer && (!this._verwachting || Date.now() - this._verwachting.geladen > VERWACHTING_MS)) {
         try {
@@ -598,6 +789,7 @@ class WarmtepompPanel extends HTMLElement {
       }
       const sel = this._st(this._extern("kamermodulatie"));
       const sinds = ms(sel?.last_changed);
+      const logNaam = this._regelingRegels?.meta?.logNaam;
       if (sel && Number.isFinite(sinds) && this._regelingLog?.sinds !== sinds) {
         try {
           const ruw = await this._hass.callWS({
@@ -606,7 +798,7 @@ class WarmtepompPanel extends HTMLElement {
             end_time: new Date().toISOString(),
             entity_ids: [sel.entity_id],
           });
-          const eigen = (ruw || []).filter((e) => e.name === REGELING.logNaam && e.message && e.message.includes(sel.state));
+          const eigen = (ruw || []).filter((e) => (!logNaam || e.name === logNaam) && e.message && e.message.includes(sel.state));
           const laatste = eigen[eigen.length - 1];
           this._regelingLog = { sinds, bericht: laatste?.message || null, wanneer: laatste ? ms(laatste.when) : null };
         } catch (err) {
@@ -621,17 +813,17 @@ class WarmtepompPanel extends HTMLElement {
     if (veranderd) this._achtergrondRender();
   }
 
+  // De weerentiteit die de automatisering zelf gebruikt.
   _weerEntiteit() {
-    const states = this._hass?.states || {};
-    if (states[REGELING.weer]) return REGELING.weer;
-    return Object.keys(states).find((id) => id.startsWith("weather.")) || null;
+    const weer = this._regelingRegels?.meta?.weer;
+    return weer && this._hass?.states?.[weer] ? weer : null;
   }
 
+  // De automatisering zoals de integratie haar gevonden heeft (geen zoektocht
+  // door alle entiteiten bij elke statuswijziging).
   _regelingAutomatie() {
-    const states = this._hass?.states || {};
-    return Object.keys(states).find(
-      (id) => id.startsWith("automation.") && (states[id].attributes?.friendly_name || id).toLowerCase().includes(REGELING.naam),
-    ) || null;
+    const id = this._regelingRegels?.auto;
+    return id && this._hass?.states?.[id] ? id : null;
   }
 
   // Laatste minuten van de energie-integraal, zodat de trend direct bekend is.
@@ -1237,11 +1429,10 @@ class WarmtepompPanel extends HTMLElement {
   }
 
   // Ruimteregeling: stand van de kamermodulatie en waarom, volgens de regels
-  // van de automatisering (REGELING).
+  // die het paneel uit de automatisering zelf leest.
   _regelingKaart() {
     const stand = this._rol("kamermodulatie");
     if (stand === null) return "";
-    const R = REGELING;
     const [standNaam, standKleur, standUitleg] = STANDEN[stand] || [stand, "var(--wp-onbekend)", ""];
     const gem = this._rolGetal("buiten_gem");
     const nu = Date.now();
@@ -1252,50 +1443,67 @@ class WarmtepompPanel extends HTMLElement {
     const fcMin = min ? min.v : null;
     const autoId = this._regelingAutomatie();
     const autoAan = autoId ? this._waarde(autoId) === "on" : false;
+    const minuut = this._regelingRegels?.meta?.minuut ?? null;
     const volgende = new Date(nu);
-    volgende.setMinutes(R.minuut, 0, 0);
-    if (volgende.getTime() <= nu) volgende.setHours(volgende.getHours() + 1);
-    const controle = `bij de volgende controle (${this._tijd(volgende.getTime())})`;
+    if (minuut !== null) {
+      volgende.setMinutes(minuut, 0, 0);
+      if (volgende.getTime() <= nu) volgende.setHours(volgende.getHours() + 1);
+    }
+    const controle = minuut === null ? "bij de volgende controle" : `bij de volgende controle (${this._tijd(volgende.getTime())})`;
     const c = (x) => graden(x, 1);
+
+    // Regels uit de automatisering; toepas: de omschakelingen vanuit deze stand.
+    const gemId = this._extern("buiten_gem");
+    const regelsInfo = this._regelingRegels || null;
+    const regels = regelsInfo ? regelsInfo.regels : null;
+    const toepas = (regels || []).filter((r) => r.doel !== stand && (!r.van || r.van.includes(stand)));
+    const doelNaam = (doel) => (STANDEN[doel]?.[0] || doel).toLowerCase();
+    const ctx = {
+      fcMin,
+      stand: (id) => this._waarde(id),
+      waarde: (id) => (id === gemId ? gem : getal(this._waarde(id))),
+      grens: (g) => (typeof g === "number" ? g : getal(g) ?? getal(this._waarde(g))),
+      naam: (id) => (id === gemId ? "het 24-uursgemiddelde" : this._st(id)?.attributes?.friendly_name || id),
+    };
+    // Grenzen per soort, voor onder de cijfers: "naar modulerend < 10 °C · terug > 12 °C".
+    const grenzenTekst = (soort, entity) =>
+      (regels || [])
+        .map((r) => {
+          const g = regelGrenzen(r.voorwaarde, soort, entity)
+            .map((x) => `${x.teken} ${fmt(ctx.grens(x.grens), Number.isInteger(ctx.grens(x.grens)) ? 0 : 1)} °C`);
+          return g.length ? `${r.doel === "thermostat" ? "terug" : `naar ${doelNaam(r.doel)}`} ${g.join(" / ")}` : "";
+        })
+        .filter(Boolean)
+        .join(" · ");
+    // De grens van het verwachte minimum voor de eerstvolgende omschakeling.
+    const verwGrens = toepas.flatMap((r) => regelGrenzen(r.voorwaarde, "verwachting"))[0] || null;
 
     // Waarom deze stand, en wat er nodig is om om te schakelen.
     let waarom = "";
     let omslag = false;
-    if (gem === null) {
+    if (!regelsInfo) {
+      waarom = "De regels van de automatisering worden geladen…";
+    } else if (!regelsInfo.auto && regelsInfo.fout) {
+      waarom = `De regels van de automatisering konden niet geladen worden (${regelsInfo.fout}).`;
+    } else if (!autoId) {
+      waarom = `Geen automatisering met "ruimteregeling" in de naam gevonden; zonder die automatisering zijn er geen regels om te tonen.`;
+    } else if (gem === null) {
       waarom = "Het 24-uursgemiddelde is niet bekend; de automatisering schakelt dan niet.";
-    } else if (stand === "modulating") {
-      const doorGem = gem > R.terugGem;
-      const doorVerw = gem > R.terugMinGem && fcMin !== null && fcMin > R.terugVerw;
-      if (doorGem || doorVerw) {
-        omslag = true;
-        waarom = doorGem
-          ? `Het 24-uursgemiddelde (${c(gem)}) is boven ${R.terugGem} °C, dus gaat hij ${controle} terug naar thermostaat.`
-          : `Het 24-uursgemiddelde (${c(gem)}) is boven ${R.terugMinGem} °C en de verwachting blijft boven ${R.terugVerw} °C (minimum ${c(fcMin)}), dus gaat hij ${controle} terug naar thermostaat.`;
-      } else if (gem <= R.terugMinGem) {
-        waarom = `Het blijft koud: het 24-uursgemiddelde (${c(gem)}) is niet boven ${R.terugMinGem} °C. Terug naar thermostaat zodra het gemiddelde boven ${R.terugGem} °C komt, of boven ${R.terugMinGem} °C met een verwachting die nergens onder ${R.terugVerw} °C komt.`;
-      } else if (fcMin === null) {
-        waarom = `Het 24-uursgemiddelde (${c(gem)}) is boven ${R.terugMinGem} °C, maar er is geen bruikbare verwachting. Dan geldt alleen de grens van ${R.terugGem} °C voor terug naar thermostaat.`;
-      } else {
-        waarom = `Het 24-uursgemiddelde (${c(gem)}) is boven ${R.terugMinGem} °C, maar de verwachting zakt tot ${c(fcMin)}${min ? ` (${this._tijd(min.t)})` : ""}. Terug naar thermostaat als het minimum boven ${R.terugVerw} °C blijft, of het gemiddelde boven ${R.terugGem} °C komt.`;
-      }
-    } else if (stand === "thermostat") {
-      const koud = gem < R.naarModGem;
-      const koudVerwacht = fcMin === null || fcMin < R.naarModVerw;
-      if (koud && koudVerwacht) {
-        omslag = true;
-        waarom = `Het 24-uursgemiddelde (${c(gem)}) is onder ${R.naarModGem} °C ${fcMin === null ? "en er is geen bruikbare verwachting" : `en de verwachting zakt tot ${c(fcMin)}`}, dus gaat hij ${controle} naar modulerend.`;
-      } else if (!koud) {
-        waarom = `Het 24-uursgemiddelde (${c(gem)}) is niet onder ${R.naarModGem} °C. Naar modulerend pas als het gemiddelde daaronder komt én de verwachting onder ${R.naarModVerw} °C zakt.`;
-      } else {
-        waarom = `Het 24-uursgemiddelde (${c(gem)}) is onder ${R.naarModGem} °C, maar de verwachting blijft boven ${R.naarModVerw} °C (minimum ${c(fcMin)}). De kou is dus voorbij; hij blijft op thermostaat.`;
-      }
+    } else if (!regels.length) {
+      waarom = `De regels van de automatisering zijn niet te lezen${regelsInfo?.fout ? ` (${regelsInfo.fout})` : ""}.`;
+    } else if (!toepas.length) {
+      waarom = `De automatisering schakelt niet vanuit de stand ${standNaam.toLowerCase()}; in deze stand doet ze niets.`;
     } else {
-      waarom = "De automatisering schakelt alleen tussen thermostaat en modulerend; in deze stand doet ze niets.";
+      const nuTekst = `Nu: 24-uursgemiddelde ${c(gem)}, verwacht minimum ${fcMin === null ? "onbekend" : `${c(fcMin)}${min ? ` (${this._tijd(min.t)})` : ""}`}.`;
+      const raak = toepas.find((r) => regelKlopt(r.voorwaarde, ctx));
+      if (raak) {
+        omslag = true;
+        waarom = `Naar ${doelNaam(raak.doel)} als ${regelTekst(raak.voorwaarde, ctx)}. Dat klopt nu, dus gaat hij ${controle} naar ${doelNaam(raak.doel)}. ${nuTekst}`;
+      } else {
+        waarom = `Blijft ${standNaam.toLowerCase()}: ${toepas.map((r) => `naar ${doelNaam(r.doel)} pas als ${regelTekst(r.voorwaarde, ctx)}`).join("; ")}. ${nuTekst}`;
+      }
     }
-    if (!autoId) {
-      waarom += " De automatisering is niet gevonden, dus dit is wat ze zou doen.";
-      omslag = false;
-    } else if (!autoAan) {
+    if (autoId && !autoAan) {
       waarom = `De automatisering staat uit; de stand wordt niet automatisch aangepast. ${waarom.replace(controle, "bij de volgende controle")}`;
       omslag = false;
     }
@@ -1308,9 +1516,12 @@ class WarmtepompPanel extends HTMLElement {
       : "";
 
     const B = this._grafiekBreedte;
+    const verwGrensWaarde = verwGrens ? ctx.grens(verwGrens.grens) : null;
     const grafiek = komend.length >= 2
       ? this._lijnGrafiek(B, [
-          { data: [{ t: komend[0].t, v: stand === "modulating" ? R.terugVerw : R.naarModVerw }], kleur: "var(--secondary-text-color)", as: "l", trap: true, streep: true, naam: "grens", dec: 0 },
+          ...(verwGrensWaarde === null ? [] : [
+            { data: [{ t: komend[0].t, v: verwGrensWaarde }], kleur: "var(--secondary-text-color)", as: "l", trap: true, streep: true, naam: "grens", dec: 1 },
+          ]),
           { data: komend, kleur: "var(--wp-koel)", as: "l", naam: "verwacht", dec: 1 },
         ], {
           van: komend[0].t,
@@ -1321,9 +1532,12 @@ class WarmtepompPanel extends HTMLElement {
           tip: "verwachting",
         })
       : `<p class="sub">${v?.fout ? `Weersverwachting ophalen mislukt: ${esc(v.fout)}` : v ? "Geen weersverwachting beschikbaar." : "Weersverwachting laden…"}</p>`;
-    const grensTekst = stand === "modulating"
-      ? `terug naar thermostaat als alles boven ${R.terugVerw} °C blijft`
-      : `naar modulerend als het minimum onder ${R.naarModVerw} °C komt`;
+    const verwRegel = toepas.find((r) => regelGrenzen(r.voorwaarde, "verwachting").length);
+    const grensTekst = verwGrensWaarde === null
+      ? ""
+      : `${verwRegel.doel === "thermostat" ? "terug naar thermostaat" : `naar ${doelNaam(verwRegel.doel)}`}: verwacht minimum ${verwGrens.teken} ${fmt(verwGrensWaarde, Number.isInteger(verwGrensWaarde) ? 0 : 1)} °C`;
+    const gemGrenzen = grenzenTekst("getal", gemId);
+    const verwGrenzen = grenzenTekst("verwachting");
 
     return `<h2 class="tussenkop">Ruimteregeling</h2>
       <section class="kaart">
@@ -1338,14 +1552,14 @@ class WarmtepompPanel extends HTMLElement {
         ${standUitleg ? `<p class="sub">${esc(standNaam)}: ${esc(standUitleg)}.</p>` : ""}
         <p class="reden">${esc(waarom)}</p>
         <dl class="cijfers">
-          <div><dt>24-uursgemiddelde</dt><dd>${graden(gem)}</dd><dd class="sub">naar modulerend &lt; ${R.naarModGem} °C · terug &gt; ${R.terugGem} °C</dd></div>
-          <div><dt>Verwacht minimum 24 uur</dt><dd>${fcMin === null ? "–" : graden(fcMin)}</dd><dd class="sub">${min ? esc(this._moment(min.t)) : "geen bruikbare verwachting"}</dd></div>
-          <div><dt>Volgende controle</dt><dd>${autoAan ? this._tijd(volgende.getTime()) : "–"}</dd><dd class="sub">${autoAan ? (R.minuut === 0 ? "elk heel uur" : `elk uur om :${String(R.minuut).padStart(2, "0")}`) : "automatisering uit"}</dd></div>
+          <div><dt>24-uursgemiddelde</dt><dd>${graden(gem)}</dd>${gemGrenzen ? `<dd class="sub">${esc(gemGrenzen)}</dd>` : ""}</div>
+          <div><dt>Verwacht minimum 24 uur</dt><dd>${fcMin === null ? "–" : graden(fcMin)}</dd><dd class="sub">${min ? esc(this._moment(min.t)) : "geen bruikbare verwachting"}</dd>${verwGrenzen ? `<dd class="sub">${esc(verwGrenzen)}</dd>` : ""}</div>
+          <div><dt>Volgende controle</dt><dd>${autoAan && minuut !== null ? this._tijd(volgende.getTime()) : "–"}</dd><dd class="sub">${!autoAan ? "automatisering uit" : minuut === null ? "geen vaste controle per uur" : minuut === 0 ? "elk heel uur" : `elk uur om :${String(minuut).padStart(2, "0")}`}</dd></div>
         </dl>
         <div class="grafiek">${grafiek}</div>
         ${komend.length >= 2 ? `<div class="legenda">
           <span><i style="background:var(--wp-koel)"></i>verwachte buitentemperatuur</span>
-          <span><i class="lijn streep" style="border-color:var(--secondary-text-color)"></i>${esc(grensTekst)}</span>
+          ${grensTekst ? `<span><i class="lijn streep" style="border-color:var(--secondary-text-color)"></i>${esc(grensTekst)}</span>` : ""}
         </div>` : ""}
         ${laatsteRegel}
       </section>`;
@@ -1400,7 +1614,7 @@ class WarmtepompPanel extends HTMLElement {
     const overschot = net === null ? null : Math.max(0, -net + Math.max(0, this._watt("auto_zon") ?? 0));
     const nu = overschot === null ? "" : ` Nu ${kw(overschot)}.`;
     const WACHT = {
-      geen_overschot: `Wacht op minstens ${kw(z.overschot_w)} overschot, 10 minuten lang.${nu}`,
+      geen_overschot: `Wacht op minstens ${kw(z.overschot_w)} overschot${z.wacht_min ? `, ${z.wacht_min} minuten lang` : ""}.${nu}`,
       auto: "De auto gaat voor: hij heeft nog energie nodig voor zijn vertrekdoel.",
       auto_laadt: `Overschot ${overschot === null ? "" : `${kw(overschot)} `}is te weinig voor de boiler (vanaf ${kw(z.overschot_w)}); de auto laadt ermee.`,
       boiler_warm: `De boiler is nog warm genoeg (boven ${grens}).`,

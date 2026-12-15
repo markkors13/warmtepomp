@@ -10,6 +10,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .beheer import WarmtepompConfigEntry
 from .entity import WarmtepompEntity
+from .zonnebuffer import START_NA
 
 
 async def async_setup_entry(
@@ -57,7 +58,12 @@ class ZonnebufferActief(WarmtepompEntity, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         buffer = self.beheer.buffer
         if buffer is None:
-            return {"aan": self.beheer.zonnebuffer_aan, "reden": self.beheer.buffer_reden}
+            return {
+                "aan": self.beheer.zonnebuffer_aan,
+                "reden": self.beheer.buffer_reden,
+                # Zo lang moet er overschot zijn voor de buffer start (voor de panelen).
+                "wacht_min": round(START_NA.total_seconds() / 60),
+            }
         return {
             "aan": self.beheer.zonnebuffer_aan,
             "start": buffer["start"],
