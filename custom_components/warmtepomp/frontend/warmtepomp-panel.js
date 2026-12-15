@@ -228,8 +228,7 @@ function schemaBreed(d) {
     <text x="135" y="129" class="t-sub m">${schemaBuitenGem(d)}</text>
     <rect class="kast" x="30" y="140" width="210" height="270" rx="14"/>
     <text x="40" y="160" class="t-sub">aroTHERM plus 125/6</text>
-    ${schemaVentilator(95, 222, 44, d.fan1)}
-    ${schemaVentilator(95, 330, 44, d.fan2)}
+    ${schemaVentilator(95, 280, 56, d.fan)}
     <rect class="condensor" x="166" y="240" width="14" height="140" rx="4" style="fill:${draait ? "url(#sch-cond)" : "var(--wp-rust)"}"/>
     <text x="173" y="400" class="t-sub m">${draait ? "compressor aan" : "compressor uit"}</text>
     <circle class="pomp" cx="212" cy="250" r="13"/>
@@ -276,28 +275,30 @@ function schemaBreed(d) {
 
 // Symmetrisch rond x 200: retour links (x 165), aanvoer rechts (x 235).
 // Klep (235,540), knooppunt (165,540). Tekstkolom rechts vanaf x 264.
+// De buitenunit toont één ventilator (in het echt twee); alles onder de
+// ventilator staat in een groep die daarvoor SCHEMA_STAAND_INKORTEN omhoog schuift.
+const SCHEMA_STAAND_INKORTEN = 102;
+
 function schemaStaand(d) {
   const { ww, p, draait, leg } = d;
   const cv = !ww;
+  const omhoog = `transform="translate(0 -${SCHEMA_STAAND_INKORTEN})"`;
   return `
-  <svg class="schema" viewBox="-10 0 420 1040" role="img" aria-label="Installatieschema warmtepomp">
+  <svg class="schema" viewBox="-10 0 420 ${1040 - SCHEMA_STAAND_INKORTEN}" role="img" aria-label="Installatieschema warmtepomp">
     <defs>${schemaVerloop("sch-vv-s", 0, 865, 0, 945)}${schemaVerloop("sch-spiraal-s", 0, 660, 0, 780)}${schemaVerloop("sch-cond-s", 235, 0, 165, 0)}</defs>
 
+    <g ${omhoog}>
     ${schemaBuis("M235 278 V540", "warm", true, p)}
     ${schemaBuis("M235 540 H392 V865 H360", "warm", cv, p)}
     ${schemaBuis("M45 945 H8 V540 H165", "koud", cv, p)}
     ${schemaBuis("M235 540 V660", "warm", ww, p)}
     ${schemaBuis("M180 780 H165 V540", "koud", ww, p)}
     ${schemaBuis("M165 540 V278", "koud", true, p)}
+    </g>
 
-    <rect class="kast" x="110" y="20" width="180" height="300" rx="14"/>
+    <rect class="kast" x="110" y="20" width="180" height="${300 - SCHEMA_STAAND_INKORTEN}" rx="14"/>
     <text x="200" y="42" class="t-sub m">aroTHERM plus 125/6</text>
-    ${schemaVentilator(200, 108, 46, d.fan1)}
-    ${schemaVentilator(200, 210, 46, d.fan2)}
-    <rect class="condensor" x="158" y="266" width="84" height="12" rx="4" style="fill:${draait ? "url(#sch-cond-s)" : "var(--wp-rust)"}"/>
-    <circle class="pomp" cx="235" cy="300" r="12"/>
-    <path class="pomp-pijl ${p ? "aan" : ""}" d="M227 294 L235 308 L243 294 Z"/>
-    <text x="253" y="304" class="t-sub">pomp</text>
+    ${schemaVentilator(200, 108, 46, d.fan)}
 
     <text x="96" y="44" class="t-label e">Buiten</text>
     <text x="96" y="68" class="t-waarde e">${graden(d.buiten)}</text>
@@ -310,6 +311,12 @@ function schemaStaand(d) {
     <text x="304" y="136" class="t-waarde">${vermogenTekst(d.warmte, 1)}</text>
     <text x="304" y="180" class="t-label">COP nu</text>
     <text x="304" y="204" class="t-waarde">${d.cop === null ? "–" : fmt(d.cop, 1)}</text>
+
+    <g ${omhoog}>
+    <rect class="condensor" x="158" y="266" width="84" height="12" rx="4" style="fill:${draait ? "url(#sch-cond-s)" : "var(--wp-rust)"}"/>
+    <circle class="pomp" cx="235" cy="300" r="12"/>
+    <path class="pomp-pijl ${p ? "aan" : ""}" d="M227 294 L235 308 L243 294 Z"/>
+    <text x="253" y="304" class="t-sub">pomp</text>
 
     <line class="muur" x1="0" y1="345" x2="400" y2="345"/>
     <text x="400" y="337" class="t-muur e">BUITEN</text>
@@ -342,6 +349,7 @@ function schemaStaand(d) {
     <text x="200" y="990" class="t-kop m">Vloerverwarming</text>
     <text x="200" y="1012" class="t-label m">Woonkamer <tspan class="t-kop">${graden(d.binnen)}</tspan>${d.binnenWens === null ? "" : ` · wens ${graden(d.binnenWens, 0)}`}</text>
     <text x="200" y="1032" class="t-sub m">${[schemaVocht(d), schemaDauw(d)].filter(Boolean).join(" · ")}</text>
+    </g>
   </svg>`;
 }
 
@@ -1158,8 +1166,8 @@ class WarmtepompPanel extends HTMLElement {
       p: doorstroming === null ? w.draait : doorstroming > 0,
       doorstroming,
       druk: this._rolGetal("druk"),
-      fan1: ventilator("ventilator_1"),
-      fan2: ventilator("ventilator_2"),
+      // Het schema tekent één ventilator; die draait zo snel als de snelste.
+      fan: Math.max(ventilator("ventilator_1"), ventilator("ventilator_2")),
       leg: w.lopend ? this._tijd(w.lopend.einde) : null,
       zon: w.zon,
     };
