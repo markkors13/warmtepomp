@@ -259,11 +259,28 @@ NET = "sensor.net"
 STRATEGIE = "sensor.strategie"
 
 
-def _zon(o, net=-3000, aangesloten=False):
-    from custom_components.warmtepomp.const import CONF_LAADPLANNER, CONF_NETVERMOGEN
+BENODIGD = "sensor.benodigd"
+AUTO_ZON = "sensor.auto_zon"
 
-    o.entry.data = {**o.entry.data, CONF_NETVERMOGEN: NET, CONF_LAADPLANNER: STRATEGIE}
+
+def _zon(o, net=-3000, aangesloten=False, benodigd=0.0, auto_zon=0):
+    from custom_components.warmtepomp.const import (
+        CONF_AUTO_BENODIGD,
+        CONF_AUTO_ZON,
+        CONF_LAADPLANNER,
+        CONF_NETVERMOGEN,
+    )
+
+    o.entry.data = {
+        **o.entry.data,
+        CONF_NETVERMOGEN: NET,
+        CONF_LAADPLANNER: STRATEGIE,
+        CONF_AUTO_BENODIGD: BENODIGD,
+        CONF_AUTO_ZON: AUTO_ZON,
+    }
     o.hass.zet(NET, net)
+    o.hass.zet(BENODIGD, benodigd)
+    o.hass.zet(AUTO_ZON, auto_zon)
     o.hass.states[STRATEGIE] = SimpleNamespace(
         state="zon", attributes={"auto_aangesloten": aangesloten, "gast": False}
     )
@@ -303,7 +320,50 @@ async def test_zonnebuffer_start_en_stop(omgeving):
 
 async def test_zonnebuffer_auto_gaat_voor(omgeving):
     o = omgeving
+    _zon(o, aangesloten=True, benodigd=4.5)
+    beheer = await _beheer(o)
+    await _minuten(beheer, o, 0, 15)
+    assert beheer.buffer is None
+    assert beheer.buffer_reden == "auto"
+
+
+async def test_zonnebuffer_auto_op_vertrekdoel(omgeving):
+    # Vertrekdoel gehaald, de auto laadt 2,2 kW op zon en de meter staat op 0:
+    # dat is genoeg voor de boiler, dus de boiler gaat voor.
+    o = omgeving
+    _zon(o, net=-400, aangesloten=True, benodigd=0.0, auto_zon=2200)
+    o.hass.zet(BOILER, 45)
+    beheer = await _beheer(o)
+    await _minuten(beheer, o, 0, 10)
+    assert beheer.buffer is not None
+
+
+async def test_zonnebuffer_te_weinig_gaat_naar_auto(omgeving):
+    o = omgeving
+    _zon(o, net=0, aangesloten=True, benodigd=0.0, auto_zon=1800)
+    o.hass.zet(BOILER, 45)
+    beheer = await _beheer(o)
+    await _minuten(beheer, o, 0, 15)
+    assert beheer.buffer is None
+    assert beheer.buffer_reden == "auto_laadt"
+
+
+async def test_zonnebuffer_zonder_vertrek(omgeving):
+    # Geen gepland vertrek: de Laadplanner meldt unknown, de auto gaat niet voor.
+    o = omgeving
     _zon(o, aangesloten=True)
+    o.hass.zet(BENODIGD, "unknown")
+    o.hass.zet(BOILER, 45)
+    beheer = await _beheer(o)
+    await _minuten(beheer, o, 0, 10)
+    assert beheer.buffer is not None
+
+
+async def test_zonnebuffer_laadplanner_weg(omgeving):
+    # Benodigde energie niet beschikbaar: bij twijfel gaat de auto voor.
+    o = omgeving
+    _zon(o, aangesloten=True)
+    o.hass.zet(BENODIGD, "unavailable")
     beheer = await _beheer(o)
     await _minuten(beheer, o, 0, 15)
     assert beheer.buffer is None
@@ -318,6 +378,7 @@ async def test_zonnebuffer_stopt_als_auto_komt(omgeving):
     await _minuten(beheer, o, 0, 10)
     assert beheer.buffer is not None
     o.hass.states[STRATEGIE].attributes["auto_aangesloten"] = True
+    o.hass.zet(BENODIGD, 6.0)
     await beheer.async_zon_evalueer()
     assert beheer.buffer is None
     assert float(o.hass.states[DOEL].state) == 50

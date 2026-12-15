@@ -32,11 +32,11 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_BOILER,
     CONF_BOILER_DOEL,
+    CONF_AUTO_BENODIGD,
+    CONF_AUTO_ZON,
     CONF_BUFFER_OVERSCHOT,
     CONF_BUFFER_TEMPERATUUR,
-    CONF_LAADDOEL,
     CONF_LAADPLANNER,
-    CONF_LAADSTAND,
     CONF_MELDING_DIENST,
     CONF_NETVERMOGEN,
     CONF_NORMALE_TEMPERATUUR,
@@ -455,6 +455,7 @@ class LegionellaBeheer:
             boiler=_getal(self._state(CONF_BOILER)),
             auto_voorrang=self._auto_voorrang(),
             legionella=self.lopend is not None or self._periode_nu(nu) is not None,
+            auto_zon_w=self._auto_zon_w(),
         )
         sinds = None if self.buffer is None else dt_util.parse_datetime(self.buffer["start"])
         dag = None if self.buffer_dag is None else date.fromisoformat(self.buffer_dag)
@@ -528,9 +529,33 @@ class LegionellaBeheer:
             laadplanner_bekend=bool(entity_id),
             aangesloten=aangesloten,
             gast=gast,
-            laadstand=_getal(self._state(CONF_LAADSTAND)),
-            laaddoel=_getal(self._state(CONF_LAADDOEL)),
+            benodigd_kwh=self._benodigd_kwh(),
         )
+
+    def _benodigd_kwh(self) -> float | None:
+        """Nog nodig voor het vertrekdoel. Zonder rol of zonder gepland vertrek
+        (state unknown) 0; niet beschikbaar of geen getal: None (twijfel)."""
+        entity_id = self.entry.data.get(CONF_AUTO_BENODIGD)
+        if not entity_id:
+            return 0.0
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state == STATE_UNAVAILABLE:
+            return None
+        if state.state == STATE_UNKNOWN:
+            return 0.0
+        return _getal(state.state)
+
+    def _auto_zon_w(self) -> float | None:
+        """Wat de auto nu op zon laadt, in W."""
+        entity_id = self.entry.data.get(CONF_AUTO_ZON)
+        state = self.hass.states.get(entity_id) if entity_id else None
+        waarde = _getal(state.state) if state is not None else None
+        if waarde is None:
+            return None
+        attributen = getattr(state, "attributes", {}) or {}
+        if attributen.get("unit_of_measurement") == "kW":
+            waarde *= 1000
+        return waarde
 
     # -- hulpjes ----------------------------------------------------------------
 

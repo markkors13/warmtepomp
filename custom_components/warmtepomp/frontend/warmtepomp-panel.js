@@ -1386,9 +1386,15 @@ class WarmtepompPanel extends HTMLElement {
     if (!z) return "";
     const temp = this._zonnebufferTemp();
     const grens = graden(z.temperatuur - 8, 0);
+    const kw = (w) => `${fmt(w / 1000, 1)} kW`;
+    // Overschot nu: teruglevering plus wat de auto op zon laadt.
+    const net = this._watt("netvermogen");
+    const overschot = net === null ? null : Math.max(0, -net + Math.max(0, this._watt("auto_zon") ?? 0));
+    const nu = overschot === null ? "" : ` Nu ${kw(overschot)}.`;
     const WACHT = {
-      geen_overschot: `Wacht op minstens ${fmt(z.overschot_w)} W teruglevering, 10 minuten lang.`,
-      auto: "De auto gaat voor: hij is aangesloten en nog niet op zijn laaddoel.",
+      geen_overschot: `Wacht op minstens ${kw(z.overschot_w)} overschot, 10 minuten lang.${nu}`,
+      auto: "De auto gaat voor: hij heeft nog energie nodig voor zijn vertrekdoel.",
+      auto_laadt: `Overschot ${overschot === null ? "" : `${kw(overschot)} `}is te weinig voor de boiler (vanaf ${kw(z.overschot_w)}); de auto laadt ermee.`,
       boiler_warm: `De boiler is nog warm genoeg (boven ${grens}).`,
       vandaag_al: "Vandaag heeft de buffer al gedraaid.",
       legionellarun: "Er loopt een legionellarun.",
@@ -1396,7 +1402,7 @@ class WarmtepompPanel extends HTMLElement {
     const KLAAR = {
       op_temperatuur: "op temperatuur",
       geen_overschot: "overschot weg",
-      auto: "auto ging voor",
+      auto: "auto ging voor (vertrekdoel)",
       max_duur: "maximale duur",
       legionellarun: "legionellarun nam over",
       uitgezet: "uitgezet",
@@ -1408,7 +1414,7 @@ class WarmtepompPanel extends HTMLElement {
       tekst = "Zet de zonnebuffer aan en koppel de slimme meter in de opties van de integratie.";
     } else if (temp !== null) {
       kop = `Loopt · boiler naar ${graden(temp, 0)}`;
-      tekst = "Daarna terug naar de normale temperatuur. Stopt als het overschot een kwartier weg is of de auto gaat laden.";
+      tekst = "Daarna terug naar de normale temperatuur. Stopt als het overschot een kwartier weg is of de auto energie nodig heeft voor zijn vertrekdoel.";
     } else {
       kop = "Wacht";
       tekst = WACHT[z.reden] || WACHT.geen_overschot;
@@ -2177,7 +2183,7 @@ class WarmtepompPanel extends HTMLElement {
 
       <h2 class="tussenkop">Zonnebuffer</h2>
       ${this._zonnebufferKaart()}
-      <p class="sub uitleg">Bij zonnestroom over zet de integratie de boiler tijdelijk op ${graden(d.zonnebuffer?.temperatuur ?? 60, 0)}, hooguit één keer per dag. Zo valt de gewone opwarmronde later op de dag of de volgende ochtend vaak weg. De auto en een legionellarun gaan voor.</p>
+      <p class="sub uitleg">Bij zonnestroom over zet de integratie de boiler tijdelijk op ${graden(d.zonnebuffer?.temperatuur ?? 60, 0)}, hooguit één keer per dag. Zo valt de gewone opwarmronde later op de dag of de volgende ochtend vaak weg. Een legionellarun gaat voor, en de auto zolang hij nog energie nodig heeft voor zijn vertrekdoel. Daarna telt wat de auto op zon laadt mee als overschot: is het genoeg voor de boiler, dan gaat de boiler voor en laadt de auto met de rest.</p>
 
       ${this._meldingenKaart()}
 

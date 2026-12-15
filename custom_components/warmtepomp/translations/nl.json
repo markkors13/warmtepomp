@@ -45,8 +45,8 @@
           "ventilator_2": "Ventilator 2: toerental (sensor, %)",
           "netvermogen": "Netvermogen, slimme meter (sensor, W; negatief = teruglevering)",
           "laadplanner": "Laadplanner: strategie (sensor)",
-          "laadstand": "Auto: laadstand (sensor, %)",
-          "laaddoel": "Auto: laaddoel (sensor, %)"
+          "auto_benodigd": "Laadplanner: benodigde energie voor het vertrekdoel (sensor, kWh)",
+          "auto_zon": "Laadplanner: laadvermogen zon (sensor, W)"
         }
       }
     }
@@ -62,7 +62,7 @@
           "normale_temperatuur": "Normale boilertemperatuur",
           "zonnebuffer": "Zonnebuffer",
           "buffer_temperatuur": "Zonnebuffer: boilertemperatuur",
-          "buffer_overschot": "Zonnebuffer: minimale teruglevering",
+          "buffer_overschot": "Zonnebuffer: minimaal overschot",
           "boiler_doel": "Boiler: gewenste temperatuur (number)",
           "boiler": "Boiler: temperatuur (sensor)",
           "status": "Warmtepomp: status (sensor)",
@@ -97,14 +97,14 @@
           "ventilator_2": "Ventilator 2: toerental (sensor, %)",
           "netvermogen": "Netvermogen, slimme meter (sensor, W; negatief = teruglevering)",
           "laadplanner": "Laadplanner: strategie (sensor)",
-          "laadstand": "Auto: laadstand (sensor, %)",
-          "laaddoel": "Auto: laaddoel (sensor, %)"
+          "auto_benodigd": "Laadplanner: benodigde energie voor het vertrekdoel (sensor, kWh)",
+          "auto_zon": "Laadplanner: laadvermogen zon (sensor, W)"
         },
         "data_description": {
           "normale_temperatuur": "Na een legionellarun terug naar deze temperatuur als de boiler bij de start al op runtemperatuur stond.",
-          "zonnebuffer": "Warmt de boiler extra op als er zonnestroom over is. De auto gaat voor: zolang hij aangesloten is en onder zijn laaddoel zit, is het overschot voor de auto.",
+          "zonnebuffer": "Warmt de boiler extra op als er zonnestroom over is. De auto gaat voor zolang hij nog energie nodig heeft voor zijn vertrekdoel. Daarna telt wat hij op zon laadt mee als overschot: is dat genoeg voor de boiler, dan gaat de boiler voor; anders gaat het naar de auto.",
           "buffer_temperatuur": "De warmtepomp start pas als de boiler 8 °C onder deze temperatuur zit.",
-          "buffer_overschot": "Zoveel teruglevering, 10 minuten lang, voordat de buffer start."
+          "buffer_overschot": "Zoveel overschot, 10 minuten lang, voordat de buffer start: teruglevering plus wat de auto boven zijn vertrekdoel op zon laadt."
         }
       }
     }

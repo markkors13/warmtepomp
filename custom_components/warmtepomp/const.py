@@ -43,9 +43,14 @@ CONF_STROOMPRIJS = "stroomprijs"
 CONF_DRIEWEGKLEP = "driewegklep"
 CONF_VENTILATOR_1 = "ventilator_1"
 CONF_VENTILATOR_2 = "ventilator_2"
-# Zonnebuffer: slimme meter en de Laadplanner (de auto gaat voor).
+# Zonnebuffer: slimme meter en de Laadplanner (de auto gaat voor tot zijn
+# vertrekdoel; daarboven telt zijn zonladen als overschot).
 CONF_NETVERMOGEN = "netvermogen"
 CONF_LAADPLANNER = "laadplanner"
+CONF_AUTO_BENODIGD = "auto_benodigd"
+CONF_AUTO_ZON = "auto_zon"
+# Vervallen sinds minor version 5: de auto gaat alleen nog voor tot zijn
+# vertrekdoel (CONF_AUTO_BENODIGD), niet tot zijn laadlimiet.
 CONF_LAADSTAND = "laadstand"
 CONF_LAADDOEL = "laaddoel"
 
@@ -85,8 +90,8 @@ ENTITEIT_VELDEN: list[tuple[str, list[str], bool]] = [
     (CONF_VENTILATOR_2, ["sensor"], False),
     (CONF_NETVERMOGEN, ["sensor"], False),
     (CONF_LAADPLANNER, ["sensor"], False),
-    (CONF_LAADSTAND, ["sensor"], False),
-    (CONF_LAADDOEL, ["sensor", "number"], False),
+    (CONF_AUTO_BENODIGD, ["sensor"], False),
+    (CONF_AUTO_ZON, ["sensor"], False),
 ]
 
 # Standaardwaarden, gecontroleerd in Home Assistant op 2026-12-06.
@@ -127,19 +132,22 @@ STANDAARD_ENTITEITEN: dict[str, str] = {
     # Zonnebuffer, toegevoegd op 2026-12-13.
     CONF_NETVERMOGEN: "sensor.p1_meter_power",
     CONF_LAADPLANNER: "sensor.laadplanner_strategie",
-    CONF_LAADSTAND: "sensor.laadplanner_geschatte_laadstand",
-    CONF_LAADDOEL: "sensor.polestar_charging_target_level",
+    # Verdeling met de auto, toegevoegd op 2026-12-15.
+    CONF_AUTO_BENODIGD: "sensor.laadplanner_benodigde_energie",
+    CONF_AUTO_ZON: "sensor.laadplanner_laadvermogen_zon",
 }
 
 # Versie van de config entry. Per minor version de rollen die erbij kwamen (de
 # migratie vult ze met de standaard als die bestaat) en die vervielen.
-MINOR_VERSIE = 4
+MINOR_VERSIE = 5
 NIEUWE_ROLLEN: dict[int, list[str]] = {
     2: [CONF_DRIEWEGKLEP, CONF_VENTILATOR_1, CONF_VENTILATOR_2],
     4: [CONF_NETVERMOGEN, CONF_LAADPLANNER, CONF_LAADSTAND, CONF_LAADDOEL],
+    5: [CONF_AUTO_BENODIGD, CONF_AUTO_ZON],
 }
 VERVALLEN_ROLLEN: dict[int, list[str]] = {
     3: [CONF_DAUWPUNT],
+    5: [CONF_LAADSTAND, CONF_LAADDOEL],
 }
 
 # Opties.

@@ -4,8 +4,13 @@ Pure logica zonder Home Assistant, zodat ze los te testen is. Het beheer geeft
 elke halve minuut een waarneming; deze module zegt of de buffer moet starten
 of stoppen.
 
-De auto gaat voor: zolang hij aan de laadpaal hangt en nog niet op zijn
-laaddoel is, is het overschot voor de auto.
+Verdeling met de auto (Laadplanner):
+- Heeft de auto nog energie nodig voor zijn vertrekdoel, dan gaat hij voor.
+- Is het vertrekdoel gehaald, dan laadt de auto alleen nog op zon tot zijn
+  laadlimiet. Dat laden telt mee als overschot: is het samen met de
+  teruglevering genoeg voor de boiler, dan gaat de boiler voor en laadt de
+  auto met wat overblijft (de Peblar regelt in zonmodus op de meter). Is het
+  te weinig voor de boiler, dan gaat het naar de auto.
 """
 
 from __future__ import annotations
@@ -28,8 +33,10 @@ MAX_DUUR = timedelta(hours=3)
 HYSTERESE = 8
 # Marge voor "op temperatuur": de boilersensor rondt af en schommelt.
 MARGE = 1.0
-# De auto geldt als vol als hij minder dan dit onder zijn laaddoel zit.
-AUTO_VOL_MARGE = 1.0
+# Onder dit vermogen (W) laadt de auto niet op zon: meetruis.
+AUTO_LAADT_W = 50
+# De auto heeft zijn vertrekdoel als er minder dan dit (kWh) nodig is.
+AUTO_DOEL_MARGE_KWH = 0.05
 
 
 class Besluit(StrEnum):
@@ -46,19 +53,32 @@ class Waarneming:
     boiler: float | None
     auto_voorrang: bool
     legionella: bool
+    # Wat de auto nu op zon laadt (W). Telt mee als overschot zolang de auto
+    # geen voorrang heeft.
+    auto_zon_w: float | None = None
+
+    @property
+    def overschot_w(self) -> float | None:
+        """Zonnestroom die naar de boiler kan: teruglevering plus zonladen."""
+        if self.net_w is None:
+            return None
+        auto = 0.0 if self.auto_voorrang else max(self.auto_zon_w or 0.0, 0.0)
+        return -self.net_w + auto
 
 
 def auto_heeft_voorrang(
     laadplanner_bekend: bool,
     aangesloten: bool | None,
     gast: bool,
-    laadstand: float | None,
-    laaddoel: float | None,
+    benodigd_kwh: float | None,
 ) -> bool:
-    """Gaat de auto voor? Bij twijfel wel.
+    """Gaat de auto voor? Alleen als hij nog energie nodig heeft voor zijn
+    vertrekdoel. Bij twijfel wel.
 
     laadplanner_bekend: de rol is ingevuld. Zonder Laadplanner geen voorrang.
     aangesloten: None als de Laadplanner niet beschikbaar is.
+    benodigd_kwh: nog nodig voor het vertrekdoel; 0 zonder vertrek, None als
+    het onbekend is.
     """
     if not laadplanner_bekend:
         return False
@@ -66,9 +86,9 @@ def auto_heeft_voorrang(
         return True
     if not aangesloten:
         return False
-    if gast or laadstand is None or laaddoel is None:
+    if gast or benodigd_kwh is None:
         return True
-    return laadstand < laaddoel - AUTO_VOL_MARGE
+    return benodigd_kwh > AUTO_DOEL_MARGE_KWH
 
 
 class Zonnebuffer:
@@ -79,6 +99,8 @@ class Zonnebuffer:
         self.overschot_w = overschot_w
         self.overschot_sinds: datetime | None = None
         self.afname_sinds: datetime | None = None
+        # Laatst gemeten overschot voor de boiler (W), voor het paneel.
+        self.overschot_nu: float | None = None
 
     @property
     def start_grens(self) -> float:
@@ -86,7 +108,8 @@ class Zonnebuffer:
         return self.temperatuur - HYSTERESE
 
     def _bijhouden(self, w: Waarneming) -> None:
-        if w.net_w is not None and w.net_w <= -self.overschot_w:
+        self.overschot_nu = w.overschot_w
+        if w.overschot_w is not None and w.overschot_w >= self.overschot_w:
             self.overschot_sinds = self.overschot_sinds or w.nu
         else:
             self.overschot_sinds = None
@@ -125,6 +148,9 @@ class Zonnebuffer:
         if w.boiler is None or w.boiler > self.start_grens:
             return Besluit.GEEN, "boiler_warm"
         if self.overschot_sinds is None or w.nu - self.overschot_sinds < START_NA:
+            # Te weinig voor de boiler; laadt de auto ermee, dan zeggen we dat.
+            if (w.auto_zon_w or 0.0) >= AUTO_LAADT_W:
+                return Besluit.GEEN, "auto_laadt"
             return Besluit.GEEN, "geen_overschot"
         self.overschot_sinds = None
         return Besluit.START, ""

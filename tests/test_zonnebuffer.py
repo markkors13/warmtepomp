@@ -16,13 +16,14 @@ AMS = ZoneInfo("Europe/Amsterdam")
 T0 = datetime(2027, 5, 1, 13, 0, tzinfo=AMS)
 
 
-def _w(minuten, net=-3000, boiler=45, auto=False, legionella=False):
+def _w(minuten, net=-3000, boiler=45, auto=False, legionella=False, auto_zon=None):
     return Waarneming(
         nu=T0 + timedelta(minutes=minuten),
         net_w=net,
         boiler=boiler,
         auto_voorrang=auto,
         legionella=legionella,
+        auto_zon_w=auto_zon,
     )
 
 
@@ -100,10 +101,53 @@ def test_korte_afname_stopt_niet():
 
 
 def test_auto_voorrang():
-    assert not auto_heeft_voorrang(False, None, False, None, None)
-    assert auto_heeft_voorrang(True, None, False, None, None)
-    assert not auto_heeft_voorrang(True, False, False, 50, 90)
-    assert auto_heeft_voorrang(True, True, False, 74, 90)
-    assert not auto_heeft_voorrang(True, True, False, 89.5, 90)
-    assert auto_heeft_voorrang(True, True, True, 95, 90)
-    assert auto_heeft_voorrang(True, True, False, None, 90)
+    # Zonder Laadplanner of zonder auto: geen voorrang.
+    assert not auto_heeft_voorrang(False, None, False, None)
+    assert not auto_heeft_voorrang(True, False, False, 5.0)
+    # Laadplanner niet beschikbaar of benodigde energie onbekend: bij twijfel wel.
+    assert auto_heeft_voorrang(True, None, False, 0.0)
+    assert auto_heeft_voorrang(True, True, False, None)
+    # Alleen voor het vertrekdoel, niet tot de laadlimiet.
+    assert auto_heeft_voorrang(True, True, False, 3.2)
+    assert not auto_heeft_voorrang(True, True, False, 0.0)
+    assert not auto_heeft_voorrang(True, True, False, 0.04)
+    # Een gastauto gaat altijd voor.
+    assert auto_heeft_voorrang(True, True, True, 0.0)
+
+
+def test_zonladen_auto_telt_als_overschot():
+    # Auto boven zijn vertrekdoel laadt 2 kW op zon, meter staat op 0: samen
+    # met 600 W teruglevering genoeg voor de boiler.
+    b = Zonnebuffer(60, 2500)
+    assert _reeks(b, [_w(m, net=-600, auto_zon=2000) for m in range(0, 10)])[0] == Besluit.GEEN
+    assert b.beoordeel(_w(10, net=-600, auto_zon=2000), None, None)[0] == Besluit.START
+    assert b.overschot_nu == 2600
+
+
+def test_te_weinig_voor_boiler_gaat_naar_auto():
+    # 1,8 kW overschot: de auto laadt ermee, de boiler start niet.
+    b = Zonnebuffer(60, 2500)
+    besluit = _reeks(b, [_w(m, net=0, auto_zon=1800) for m in range(0, 20)])
+    assert besluit == (Besluit.GEEN, "auto_laadt")
+    # Zonder zonladen van de auto heet het gewoon te weinig overschot.
+    b = Zonnebuffer(60, 2500)
+    assert _reeks(b, [_w(m, net=-1800) for m in range(0, 20)]) == (Besluit.GEEN, "geen_overschot")
+
+
+def test_zonladen_telt_niet_als_auto_voorgaat():
+    # Heeft de auto nog energie nodig voor zijn vertrekdoel, dan is zijn
+    # zonladen geen overschot voor de boiler.
+    w = _w(0, net=-600, auto_zon=2000, auto=True)
+    assert w.overschot_w == 600
+    b = Zonnebuffer(60, 2500)
+    assert _reeks(b, [_w(m, net=-600, auto_zon=2000, auto=True) for m in range(0, 15)]) == (
+        Besluit.GEEN,
+        "auto",
+    )
+
+
+def test_lopende_buffer_stopt_niet_als_auto_meelaadt():
+    # Boiler loopt, de auto laadt met de rest: geen afname, dus geen stop.
+    b = Zonnebuffer(60, 2500)
+    besluit = _reeks(b, [_w(m, net=0, auto_zon=600) for m in range(0, 30)], lopend_sinds=T0)
+    assert besluit == (Besluit.GEEN, "")
