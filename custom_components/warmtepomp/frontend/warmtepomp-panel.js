@@ -1734,7 +1734,7 @@ class WarmtepompPanel extends HTMLElement {
         <div class="grafiek">${this._lijnGrafiek(B, [
           { data: reeks("binnen"), kleur: "var(--wp-warm)", as: "l", naam: "binnen" },
           { data: reeks("buiten"), kleur: "var(--wp-koel)", as: "r", vlak: true, naam: "buiten" },
-        ], { eenheidL: "°", eenheidR: "°", label: "Binnen- en buitentemperatuur", tip: "temperatuur" })}</div>
+        ], { eenheidL: "°", eenheidR: "°", minBereikL: 1, label: "Binnen- en buitentemperatuur", tip: "temperatuur" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-warm)"></i>binnen (links)</span>
           <span><i style="background:var(--wp-koel)"></i>buiten (rechts)</span>
@@ -1979,12 +1979,16 @@ class WarmtepompPanel extends HTMLElement {
       lo = Math.min(lo, ...waarden);
       hi = Math.max(hi, ...waarden);
       if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;
-      if (hi - lo < 2) {
-        hi += 1;
-        lo -= 1;
+      // Kleinste bereik van de as (standaard 2). Bij een vlakke lijn het
+      // bereik rond het midden leggen.
+      const minBereik = opties[`minBereik${as.toUpperCase()}`] ?? 2;
+      if (hi - lo < minBereik) {
+        const midden = (hi + lo) / 2;
+        lo = midden - minBereik / 2;
+        hi = midden + minBereik / 2;
       }
       const stap = (hi - lo) / 4;
-      const rond = stap >= 5 ? 5 : stap >= 2 ? 2 : stap >= 1 ? 1 : stap >= 0.5 ? 0.5 : 0.1;
+      const rond = stap >= 5 ? 5 : stap >= 2 ? 2 : stap >= 1 ? 1 : stap >= 0.5 ? 0.5 : stap >= 0.2 ? 0.2 : 0.1;
       return { lo: Math.floor(lo / rond) * rond, hi: Math.ceil(hi / rond) * rond };
     };
     const assen = { l: schaal("l"), r: heeftR ? schaal("r") : null };
