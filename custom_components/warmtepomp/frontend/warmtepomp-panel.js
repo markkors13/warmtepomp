@@ -703,6 +703,9 @@ class WarmtepompPanel extends HTMLElement {
     root.addEventListener("pointermove", (ev) => this._tip(ev));
     root.addEventListener("pointerdown", (ev) => this._tip(ev));
     root.addEventListener("pointerout", (ev) => {
+      // Bij aanraken blijft de tooltip staan na het loslaten (anders zit de
+      // vinger erop); een tik buiten de grafiek haalt hem weg.
+      if (ev.pointerType === "touch") return;
       const vak = ev.target.closest?.(".tipvak");
       if (vak && ev.relatedTarget?.closest?.(".tipvak") !== vak) this._tip(null);
     });
