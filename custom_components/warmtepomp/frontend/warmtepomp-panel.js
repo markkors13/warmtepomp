@@ -1746,7 +1746,7 @@ class WarmtepompPanel extends HTMLElement {
         <div class="grafiek">${this._lijnGrafiek(B, [
           { data: reeks("boiler_doel"), kleur: "var(--wp-doel)", as: "l", trap: true, streep: true, naam: "gewenst" },
           { data: reeks("boiler"), kleur: "var(--wp-water)", as: "l", vlak: true, naam: "boiler" },
-        ], { eenheidL: "°", minL: 30, maxL: 70, label: "Boilertemperatuur en gewenste temperatuur", tip: "boiler" })}</div>
+        ], { eenheidL: "°", minBereikL: 1, label: "Boilertemperatuur en gewenste temperatuur", tip: "boiler" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-water)"></i>boiler</span>
           <span><i class="lijn streep" style="border-color:var(--wp-doel)"></i>gewenst</span>
@@ -1759,7 +1759,7 @@ class WarmtepompPanel extends HTMLElement {
           { data: reeks("aanvoer_wens").filter((p) => p.v > 0), kleur: "var(--secondary-text-color)", as: "l", trap: true, streep: true, naam: "wens" },
           { data: reeks("retour"), kleur: "var(--wp-water)", as: "l", naam: "retour" },
           { data: reeks("aanvoer"), kleur: "var(--wp-warm)", as: "l", naam: "aanvoer" },
-        ], { eenheidL: "°", label: "Aanvoer-, retour- en gewenste aanvoertemperatuur", tip: "aanvoer" })}</div>
+        ], { eenheidL: "°", minBereikL: 1, label: "Aanvoer-, retour- en gewenste aanvoertemperatuur", tip: "aanvoer" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-warm)"></i>aanvoer</span>
           <span><i style="background:var(--wp-water)"></i>retour</span>
@@ -1834,7 +1834,7 @@ class WarmtepompPanel extends HTMLElement {
     const H = 190;
     const m = { l: 28, r: 8, t: 18, b: 22 };
     const waarden = lijst.flatMap((p) => Object.values(p.cop)).filter((v) => v !== null);
-    const max = Math.max(4, Math.ceil(Math.max(...waarden)));
+    const max = Math.max(1, Math.ceil(Math.max(...waarden)));
     const y = (v) => H - m.b - (Math.max(0, v) / max) * (H - m.t - m.b);
     const kolom = (W - m.l - m.r) / lijst.length;
     const balk = Math.max(2, Math.min(18, (kolom * 0.7) / 2));
