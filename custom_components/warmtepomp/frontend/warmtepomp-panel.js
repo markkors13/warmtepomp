@@ -1734,7 +1734,7 @@ class WarmtepompPanel extends HTMLElement {
         <div class="grafiek">${this._lijnGrafiek(B, [
           { data: reeks("binnen"), kleur: "var(--wp-warm)", as: "l", naam: "binnen" },
           { data: reeks("buiten"), kleur: "var(--wp-koel)", as: "r", vlak: true, naam: "buiten" },
-        ], { eenheidL: "°", eenheidR: "°", minBereikL: 1, label: "Binnen- en buitentemperatuur", tip: "temperatuur" })}</div>
+        ], { eenheidL: "°", eenheidR: "°", minBereikL: 1, minBereikR: 1, label: "Binnen- en buitentemperatuur", tip: "temperatuur" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-warm)"></i>binnen (links)</span>
           <span><i style="background:var(--wp-koel)"></i>buiten (rechts)</span>
