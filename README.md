@@ -57,6 +57,43 @@ integratie rekent het zelf uit (Magnusformule) uit de binnentemperatuur en de
 luchtvochtigheid: `sensor.warmtepomp_dauwpunt` (°C). De sensor bestaat als
 beide rollen gekoppeld zijn.
 
+## Ruimteregeling
+
+De ruimteregeling bepaalt hoeveel invloed de kamertemperatuur op de
+verwarming heeft. Ze zet de kamermodulatie van de thermostaat (rol
+`kamermodulatie`, standaard `select.ebusd_ctlv_hc1roomtempswitchon`) in een
+van drie standen:
+
+- **Modulerend:** de kamertemperatuur stuurt de aanvoertemperatuur bij.
+- **Thermostaat:** de verwarming schakelt uit zodra de kamer op temperatuur
+  is.
+- **Uit:** de kamertemperatuur heeft geen invloed; alleen de stooklijn telt.
+
+Het omschakelen doet een gewone Home Assistant-automatisering met
+"ruimteregeling" in de naam. Daarin staan de regels als choose-takken die de
+select omzetten (`select.select_option`), meestal op grond van het
+24-uursgemiddelde van de buitentemperatuur (rol `buiten_gem`) en het
+verwachte minimum voor de komende 24 uur (`weather.get_forecasts`, een
+template met `fc_min`). De integratie geeft de configuratie van die
+automatisering door aan het paneel (`warmtepomp/regeling`, ook voor
+gebruikers zonder beheerdersrechten). Het paneel leest er de regels zelf uit;
+de grenzen staan dus maar op één plek.
+
+De kaart Ruimteregeling op de statuspagina toont:
+
+- de huidige stand, sinds wanneer, en de laatste omschakeling uit het logboek;
+- waarom de regeling in deze stand staat, en wat er nodig is om om te
+  schakelen; klopt een regel nu al, dan staat er "schakelt om" en wanneer de
+  volgende controle is (de minuut uit de `time_pattern`-trigger);
+- het 24-uursgemiddelde en het verwachte minimum, met de grenzen uit de
+  regels;
+- een grafiek van de verwachte buitentemperatuur voor de komende 24 uur, met
+  de grens als stippellijn.
+
+Staat de automatisering uit, ontbreekt ze, of zijn de regels niet te lezen,
+dan zegt de kaart dat. Van templates begrijpt het paneel alleen een
+vergelijking met `fc_min`; andere voorwaarden tellen als niet vervuld.
+
 ## Legionellaruns
 
 Bij de start zet de integratie de gewenste boilertemperatuur op de
