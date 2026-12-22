@@ -359,14 +359,16 @@ const schemaSlang = (pad, actief, stroomt, verloopId) =>
 
 // Spiraal in de boiler als vloeiende golf tussen xL en xR, van y1 naar y2, in n
 // halve slagen. Begint links of rechts (bij x0, de aansluiting); het laatste
-// stuk loopt vlak uit naar de uitgang.
-const schemaSpiraal = (xL, xR, y1, y2, n, startLinks, x0) => {
+// stuk loopt vlak uit naar de uitgang. gekanteld: x en y omgewisseld (voor de
+// liggende boiler; dan is xL..xR de hoogte en y1..y2 de breedte).
+const schemaSpiraal = (xL, xR, y1, y2, n, startLinks, x0, gekanteld = false) => {
   const s = (y2 - y1) / n;
   const k = (xR - xL) * 0.18;
   const r = (v) => Math.round(v * 10) / 10;
   let links = startLinks;
   let y = y1;
-  let pad = `M${x0 ?? (links ? xL : xR)} ${y1}`;
+  const pt = (a, b) => (gekanteld ? `${r(b)} ${r(a)}` : `${r(a)} ${r(b)}`);
+  let pad = `M${pt(x0 ?? (links ? xL : xR), y1)}`;
   for (let i = 0; i < n; i++) {
     const van = links ? xL : xR;
     const naar = links ? xR : xL;
@@ -374,7 +376,7 @@ const schemaSpiraal = (xL, xR, y1, y2, n, startLinks, x0) => {
     const laatste = i === n - 1;
     const c2x = laatste ? naar + (van - naar) * 0.4 : links ? xR + k : xL - k;
     const c2y = laatste ? y + s : y + s / 2;
-    pad += ` C${r(c1x)} ${r(y + s / 2)} ${r(c2x)} ${r(c2y)} ${naar} ${r(y + s)}`;
+    pad += ` C${pt(c1x, y + s / 2)} ${pt(c2x, c2y)} ${pt(naar, y + s)}`;
     y += s;
     links = !links;
   }
@@ -536,27 +538,30 @@ function schemaBreed(d) {
   </svg>`;
 }
 
-// Symmetrisch rond x 200: retour links (x 165), aanvoer rechts (x 235).
-// Klep (235,540), knooppunt (165,540). Tekstkolom rechts vanaf x 264.
+// Rond x 200: retour links (x 165), aanvoer rechts (x 235). Klep (235,540);
+// de retour van de liggende boiler komt bij het knooppunt (95,540) op de
+// retourleiding. Tekstkolom rechts vanaf x 264.
 // De buitenunit toont één ventilator (in het echt twee); alles onder de
 // ventilator staat in een groep die daarvoor SCHEMA_STAAND_INKORTEN omhoog schuift.
 const SCHEMA_STAAND_INKORTEN = 102;
+// De boiler ligt (breed en laag): alles eronder schuift zoveel omhoog.
+const SCHEMA_BOILER_INKORTEN = 120;
 
 function schemaStaand(d) {
   const { ww, p, draait, leg } = d;
   const cv = !ww;
   const omhoog = `transform="translate(0 -${SCHEMA_STAAND_INKORTEN})"`;
   return `
-  <svg class="schema" viewBox="-10 0 420 ${1040 - SCHEMA_STAAND_INKORTEN}" role="img" aria-label="Installatieschema warmtepomp">
-    <defs>${schemaVerloop("sch-spiraal-s", 0, 660, 0, 780)}${schemaVerloop("sch-cond-s", 235, 0, 165, 0)}</defs>
+  <svg class="schema" viewBox="-10 0 420 ${1040 - SCHEMA_STAAND_INKORTEN - SCHEMA_BOILER_INKORTEN}" role="img" aria-label="Installatieschema warmtepomp">
+    <defs>${schemaVerloop("sch-spiraal-s", 235, 0, 95, 0)}${schemaVerloop("sch-cond-s", 235, 0, 165, 0)}</defs>
 
     <g ${omhoog}>
     ${schemaBuis("M235 278 V540", "warm", true, p)}
-    ${schemaBuis("M235 540 H392 V865 H360", "warm", cv, p)}
-    ${schemaBuis("M45 945 H8 V540 H165", "koud", cv, p)}
-    ${schemaBuis("M235 540 V660", "warm", ww, p)}
-    ${schemaBuis("M180 780 H165 V540", "koud", ww, p)}
-    ${schemaBuis("M165 540 V278", "koud", true, p)}
+    ${schemaBuis("M235 540 H392 V745 H360", "warm", cv, p)}
+    ${schemaBuis("M45 825 H8 V540 H95", "koud", cv, p)}
+    ${schemaBuis("M235 540 V625", "warm", ww, p)}
+    ${schemaBuis("M95 625 V540", "koud", ww, p)}
+    ${schemaBuis("M95 540 H165 V278", "koud", true, p)}
     </g>
 
     <rect class="kast" x="110" y="20" width="180" height="${300 - SCHEMA_STAAND_INKORTEN}" rx="14"/>
@@ -596,22 +601,22 @@ function schemaStaand(d) {
     ${schemaKlep([["M235 540 L226 524 L244 524 Z", true], ["M235 540 L251 531 L251 549 Z", cv], ["M235 540 L226 556 L244 556 Z", ww]])}
     <text x="264" y="572" class="t-sub">Driewegklep</text>
     <text x="264" y="590" class="t-kop">${ww ? "warm water" : "verwarming"}</text>
-    <circle class="knoop" cx="165" cy="540" r="6"/>
+    <circle class="knoop" cx="95" cy="540" r="6"/>
 
-    <rect class="vat ${leg ? "legionella" : d.zon ? "zon" : ""}" x="148" y="610" width="104" height="210" rx="22"
+    <rect class="vat ${leg ? "legionella" : d.zon ? "zon" : ""}" x="60" y="610" width="190" height="90" rx="22"
       style="fill:color-mix(in srgb, ${schemaWaterKleur(d.boiler)} 22%, var(--wp-kaart))"/>
-    ${schemaSlang(schemaSpiraal(180, 230, 660, 780, 11, false, 235), ww, p, "sch-spiraal-s")}
-    <text x="264" y="640" class="t-kop">Warmwaterboiler</text>
-    <text x="264" y="676" class="t-groot">${fmt(d.boiler, 1)}<tspan class="t-label"> °C</tspan></text>
-    <text x="264" y="698" class="t-sub">${d.boilerDoel === null ? "" : `doel ${graden(d.boilerDoel, 0)}`}</text>
-    ${leg ? `<text x="264" y="724" class="t-leg">legionella tot ${leg}</text>`
-      : d.zon ? `<text x="264" y="724" class="t-zon">zonnebuffer tot ${graden(d.zon, 0)}</text>` : ""}
+    ${schemaSlang(schemaSpiraal(625, 685, 235, 95, 10, true, undefined, true), ww, p, "sch-spiraal-s")}
+    <text x="264" y="630" class="t-kop">Warmwaterboiler</text>
+    <text x="264" y="664" class="t-groot">${fmt(d.boiler, 1)}<tspan class="t-label"> °C</tspan></text>
+    <text x="264" y="686" class="t-sub">${d.boilerDoel === null ? "" : `doel ${graden(d.boilerDoel, 0)}`}</text>
+    ${leg ? `<text x="264" y="710" class="t-leg">legionella tot ${leg}</text>`
+      : d.zon ? `<text x="264" y="710" class="t-zon">zonnebuffer tot ${graden(d.zon, 0)}</text>` : ""}
 
-    <rect class="vloer" x="30" y="850" width="340" height="110" rx="10"/>
-    ${schemaSlak([360, 865], [45, 945], [45, 355, 865, 945, 10, true], cv, p)}
-    <text x="200" y="990" class="t-kop m">Vloerverwarming</text>
-    <text x="200" y="1012" class="t-label m">Woonkamer <tspan class="t-kop">${graden(d.binnen)}</tspan>${d.binnenWens === null ? "" : ` · wens ${graden(d.binnenWens, 0)}`}</text>
-    <text x="200" y="1032" class="t-sub m">${[schemaVocht(d), schemaDauw(d)].filter(Boolean).join(" · ")}</text>
+    <rect class="vloer" x="30" y="730" width="340" height="110" rx="10"/>
+    ${schemaSlak([360, 745], [45, 825], [45, 355, 745, 825, 10, true], cv, p)}
+    <text x="200" y="870" class="t-kop m">Vloerverwarming</text>
+    <text x="200" y="892" class="t-label m">Woonkamer <tspan class="t-kop">${graden(d.binnen)}</tspan>${d.binnenWens === null ? "" : ` · wens ${graden(d.binnenWens, 0)}`}</text>
+    <text x="200" y="912" class="t-sub m">${[schemaVocht(d), schemaDauw(d)].filter(Boolean).join(" · ")}</text>
     </g>
   </svg>`;
 }
