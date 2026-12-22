@@ -46,7 +46,8 @@
           "netvermogen": "Grid power, smart meter (sensor, W; negative = export)",
           "laadplanner": "Laadplanner: strategy (sensor)",
           "auto_benodigd": "Laadplanner: energy needed for the departure target (sensor, kWh)",
-          "auto_zon": "Laadplanner: solar charging power (sensor, W)"
+          "auto_zon": "Laadplanner: solar charging power (sensor, W)",
+          "weer": "Weather forecast (hourly outdoor temperature for planning legionella runs)"
         }
       }
     }
@@ -98,12 +99,13 @@
           "netvermogen": "Grid power, smart meter (sensor, W; negative = export)",
           "laadplanner": "Laadplanner: strategy (sensor)",
           "auto_benodigd": "Laadplanner: energy needed for the departure target (sensor, kWh)",
-          "auto_zon": "Laadplanner: solar charging power (sensor, W)"
+          "auto_zon": "Laadplanner: solar charging power (sensor, W)",
+          "weer": "Weather forecast (hourly outdoor temperature for planning legionella runs)"
         },
         "data_description": {
           "normale_temperatuur": "Used after a legionella run when the boiler was already at run temperature when it started.",
           "zonnebuffer": "Heats the boiler extra when solar power is left over. The car goes first while it still needs energy for its departure target. After that, its solar charging counts as surplus: if that is enough for the boiler, the boiler goes first; otherwise it goes to the car.",
-          "buffer_temperatuur": "The heat pump only starts when the boiler is 8 °C below this.",
+          "buffer_temperatuur": "The heat pump only starts when the boiler is 8 °C below this. In the legionella window the buffer heats to the run temperature instead, so a sunny day replaces the run.",
           "buffer_overschot": "Surplus needed for 10 minutes before the buffer starts: export plus what the car charges from solar above its departure target."
         }
       }

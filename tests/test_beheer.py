@@ -98,50 +98,66 @@ async def _beheer(o) -> LegionellaBeheer:
     return beheer
 
 
-async def test_standaardrun_en_timer(omgeving):
-    beheer = await _beheer(omgeving)
-    assert [run.id for run in beheer.runs] == ["zondag"]
+def _heet(beheer, moment, bron="run"):
+    beheer.laatste_heet = {"moment": moment.isoformat(), "temperatuur": 65, "bron": bron}
+
+
+async def test_plant_run_zonder_voorspelling(omgeving):
+    # Nog nooit heet en geen voorspelling: morgen om 13:00.
+    o = omgeving
+    beheer = await _beheer(o)
     await beheer.async_evalueer()
     assert beheer.lopend is None
-    assert omgeving.timers[-1] == datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    assert beheer.volgende().start == datetime(2026, 12, 7, 13, 0, tzinfo=AMS)
+    assert beheer.gepland["bron"] == "vast"
+    # Over een kwartier opnieuw kiezen.
+    assert o.timers[-1] == datetime(2026, 12, 6, 12, 15, tzinfo=AMS)
 
 
 async def test_start_en_einde(omgeving):
     o = omgeving
     beheer = await _beheer(o)
-    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    o.klok["nu"] = datetime(2026, 12, 7, 13, 0, tzinfo=AMS)
     await beheer.async_evalueer()
     assert float(o.hass.states[DOEL].state) == 65
     assert beheer.lopend["vorige"] == 50
     assert o.meldingen == ["Legionellarun gestart"]
-    assert o.timers[-1] == datetime(2026, 12, 6, 17, 30, tzinfo=AMS)
+    # Volgende controle: over een kwartier (vóór het einde om 15:00).
+    assert o.timers[-1] == datetime(2026, 12, 7, 13, 15, tzinfo=AMS)
 
-    # Boiler warmt op; nogmaals evalueren verandert niets.
+    # Boiler haalt de temperatuur: dat is de nieuwe hete periode.
+    o.hass.zet(BOILER, 64.5)
+    o.klok["nu"] = datetime(2026, 12, 7, 14, 0, tzinfo=AMS)
     beheer.lopend["hoogste"] = 64.5
     await beheer.async_evalueer()
     assert len([a for a in o.hass.aanroepen if a[1] == "set_value"]) == 1
+    assert beheer.laatste_heet["bron"] == "run"
 
-    o.klok["nu"] = datetime(2026, 12, 6, 17, 30, tzinfo=AMS)
+    o.klok["nu"] = datetime(2026, 12, 7, 15, 0, tzinfo=AMS)
     await beheer.async_evalueer()
     assert float(o.hass.states[DOEL].state) == 50
     assert beheer.lopend is None
     assert beheer.laatste["gehaald"] is True
     assert o.meldingen[-1] == "Legionellarun klaar"
-    assert o.timers[-1] == datetime(2026, 12, 13, 16, 0, tzinfo=AMS)
+    # Volgende run uiterlijk 7 dagen later, zonder voorspelling om 13:00.
+    assert beheer.volgende().start == datetime(2026, 12, 14, 13, 0, tzinfo=AMS)
 
 
 async def test_herstart_midden_in_run_zet_terug(omgeving):
     o = omgeving
     beheer = await _beheer(o)
-    o.klok["nu"] = datetime(2026, 12, 6, 16, 10, tzinfo=AMS)
     await beheer.async_evalueer()
+    o.klok["nu"] = datetime(2026, 12, 7, 13, 10, tzinfo=AMS)
+    await beheer.async_evalueer()
+    assert beheer.lopend is not None
     opslag = beheer._store.data
 
     # HA staat uit tot na het einde; daarna opnieuw laden uit de opslag.
     tweede = LegionellaBeheer(o.hass, o.entry)
     tweede._store.data = opslag
     await tweede.async_laad()
-    o.klok["nu"] = datetime(2026, 12, 6, 19, 0, tzinfo=AMS)
+    o.klok["nu"] = datetime(2026, 12, 7, 19, 0, tzinfo=AMS)
     await tweede.async_evalueer()
     assert float(o.hass.states[DOEL].state) == 50
     assert tweede.lopend is None
@@ -151,48 +167,76 @@ async def test_boiler_stond_al_hoog(omgeving):
     o = omgeving
     o.hass.zet(DOEL, 65)
     beheer = await _beheer(o)
-    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    o.klok["nu"] = datetime(2026, 12, 7, 13, 0, tzinfo=AMS)
     await beheer.async_evalueer()
     assert beheer.lopend["vorige"] == 50.0  # normale temperatuur
 
 
-async def test_stoppen_start_niet_opnieuw(omgeving):
+async def test_stoppen_vandaag_niet_meer(omgeving):
     o = omgeving
     beheer = await _beheer(o)
-    o.klok["nu"] = datetime(2026, 12, 6, 16, 15, tzinfo=AMS)
+    await beheer.async_evalueer()
+    o.klok["nu"] = datetime(2026, 12, 7, 13, 15, tzinfo=AMS)
     await beheer.async_evalueer()
     await beheer.async_stop_lopend()
     assert float(o.hass.states[DOEL].state) == 50
     assert beheer.laatste["gestopt"] is True
-    o.klok["nu"] = datetime(2026, 12, 6, 16, 45, tzinfo=AMS)
+    o.klok["nu"] = datetime(2026, 12, 7, 13, 45, tzinfo=AMS)
     await beheer.async_evalueer()
     assert beheer.lopend is None
-    o.klok["nu"] = datetime(2026, 12, 6, 17, 30, tzinfo=AMS)
+    assert beheer.volgende().start == datetime(2026, 12, 8, 13, 0, tzinfo=AMS)
+    o.klok["nu"] = datetime(2026, 12, 8, 0, 5, tzinfo=AMS)
     await beheer.async_evalueer()
     assert beheer.overslaan_tot is None
 
 
 async def test_onbeschikbaar_probeert_opnieuw(omgeving):
     o = omgeving
-    o.hass.states[DOEL] = SimpleNamespace(state="unavailable")
     beheer = await _beheer(o)
-    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    o.hass.states[DOEL] = SimpleNamespace(state="unavailable")
+    o.klok["nu"] = datetime(2026, 12, 7, 13, 0, tzinfo=AMS)
     await beheer.async_evalueer()
     assert beheer.lopend is None
-    assert o.timers[-1] == datetime(2026, 12, 6, 16, 1, tzinfo=AMS)
+    assert o.timers[-1] == datetime(2026, 12, 7, 13, 1, tzinfo=AMS)
 
 
-async def test_run_uitzetten_tijdens_run(omgeving):
+async def test_planning_uitzetten_tijdens_run(omgeving):
+    from custom_components.warmtepomp.legionella import Instellingen
+
     o = omgeving
     beheer = await _beheer(o)
-    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
     await beheer.async_evalueer()
-    run = beheer.runs[0]
-    from dataclasses import replace
-
-    await beheer.async_bewaar_run(replace(run, actief=False))
+    o.klok["nu"] = datetime(2026, 12, 7, 13, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    await beheer.async_bewaar_instellingen(Instellingen(actief=False))
     assert beheer.lopend is None
+    assert beheer.volgende() is None
     assert float(o.hass.states[DOEL].state) == 50
+
+
+async def test_overgang_van_weekschema(omgeving):
+    o = omgeving
+    beheer = LegionellaBeheer(o.hass, o.entry)
+    beheer._store.data = {
+        "runs": [{"id": "zondag", "dagen": [6], "start": "16:00", "einde": "18:00", "temperatuur": 65, "actief": True}],
+        "lopend": None,
+        "laatste": {"run_id": "zondag", "start": "2026-11-29T16:00:00+01:00", "einde": "2026-11-29T18:00:00+01:00",
+                    "temperatuur": 65, "hoogste": 65.5, "gehaald": True, "gestopt": False},
+        "meldingen": {},
+    }
+    await beheer.async_laad()
+    assert beheer.instellingen.duur_min == 120 and beheer.instellingen.temperatuur == 65
+    assert beheer.laatste_heet["moment"] == "2026-11-29T18:00:00+01:00"
+    await beheer.async_evalueer()
+    # Uiterlijk 6 december (zondag, vandaag): zonder voorspelling om 13:00.
+    assert beheer.volgende().start == datetime(2026, 12, 6, 13, 0, tzinfo=AMS)
+    # Is dat al voorbij, dan meteen.
+    beheer.gepland = None
+    o.klok["nu"] = datetime(2026, 12, 6, 17, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    assert beheer.lopend is not None
 
 
 async def test_meldingen_per_telefoon_en_soort(omgeving):
@@ -208,7 +252,8 @@ async def test_meldingen_per_telefoon_en_soort(omgeving):
     await beheer.async_bewaar_melding("notify.mobile_app_b", True, ["klaar", "onzin"])
     assert beheer.meldingen["notify.mobile_app_b"]["soorten"] == ["klaar"]
 
-    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    o.klok["nu"] = datetime(2026, 12, 7, 13, 0, tzinfo=AMS)
     await beheer.async_evalueer()
     await asyncio.gather(*o.hass.taken)
     push = [(a[1], a[2]["title"]) for a in o.hass.aanroepen if a[0] == "notify"]
@@ -216,7 +261,7 @@ async def test_meldingen_per_telefoon_en_soort(omgeving):
     assert o.meldingen == []  # gepusht, dus geen melding in HA
 
     beheer.lopend["hoogste"] = 65
-    o.klok["nu"] = datetime(2026, 12, 6, 17, 30, tzinfo=AMS)
+    o.klok["nu"] = datetime(2026, 12, 7, 15, 0, tzinfo=AMS)
     await beheer.async_evalueer()
     await asyncio.gather(*o.hass.taken)
     push = [(a[1], a[2]["title"]) for a in o.hass.aanroepen if a[0] == "notify"]
@@ -234,7 +279,10 @@ async def test_eerste_keer_krijgt_enige_telefoon_alles(omgeving):
     )
     beheer = await _beheer(o)
     assert beheer.meldingen == {
-        "notify.mobile_app_marks_iphone": {"aan": True, "soorten": ["gestart", "klaar", "mislukt"]}
+        "notify.mobile_app_marks_iphone": {
+            "aan": True,
+            "soorten": ["gestart", "klaar", "mislukt", "overbodig"],
+        }
     }
     # Bewaard, zodat een tweede telefoon later niets verandert.
     assert "meldingen" in beheer._store.data
@@ -300,6 +348,7 @@ async def test_zonnebuffer_start_en_stop(omgeving):
     _zon(o)
     o.hass.zet(BOILER, 45)
     beheer = await _beheer(o)
+    _heet(beheer, datetime(2026, 12, 5, 15, 0, tzinfo=AMS))  # gisteren heet
     await _minuten(beheer, o, 0, 10)
     assert beheer.buffer is not None
     assert float(o.hass.states[DOEL].state) == 60
@@ -388,16 +437,62 @@ async def test_legionella_neemt_buffer_over(omgeving):
     o = omgeving
     _zon(o)
     o.hass.zet(BOILER, 45)
-    o.klok["nu"] = datetime(2026, 12, 6, 15, 40, tzinfo=AMS)
     beheer = await _beheer(o)
+    await beheer.async_evalueer()  # run morgen 13:00
+    o.klok["nu"] = datetime(2026, 12, 7, 12, 40, tzinfo=AMS)
     await _minuten(beheer, o, 0, 10)
     assert beheer.buffer is not None
 
-    o.klok["nu"] = datetime(2026, 12, 6, 16, 0, tzinfo=AMS)
+    o.klok["nu"] = datetime(2026, 12, 7, 13, 0, tzinfo=AMS)
     await beheer.async_evalueer()
     assert beheer.buffer is None
     assert beheer.lopend["vorige"] == 50
     assert float(o.hass.states[DOEL].state) == 65
+
+
+async def test_zonnebuffer_in_venster_naar_runtemperatuur(omgeving):
+    o = omgeving
+    _zon(o)
+    o.hass.zet(BOILER, 45)
+    beheer = await _beheer(o)
+    _heet(beheer, datetime(2026, 12, 2, 15, 0, tzinfo=AMS))  # 4 dagen geleden
+    await beheer.async_evalueer()
+    assert beheer.volgende().start == datetime(2026, 12, 9, 13, 0, tzinfo=AMS)
+    await _minuten(beheer, o, 0, 10)
+    assert beheer.buffer["temperatuur"] == 65
+    assert float(o.hass.states[DOEL].state) == 65
+
+    # Boiler haalt 64,5 °C: de geplande run vervalt, de teller begint opnieuw.
+    beheer._boiler_gewijzigd(
+        SimpleNamespace(data={"new_state": SimpleNamespace(state="64.5")})
+    )
+    await asyncio.gather(*o.hass.taken)
+    assert "Legionellarun niet nodig" in o.meldingen
+    assert beheer.laatste_heet["bron"] == "zonnebuffer"
+    assert beheer.volgende().start == datetime(2026, 12, 13, 13, 0, tzinfo=AMS)
+
+
+async def test_zonnebuffer_stopt_niet_als_zon_te_vroeg_weg_is(omgeving):
+    from datetime import timedelta
+
+    o = omgeving
+    _zon(o)
+    o.hass.zet(BOILER, 45)
+    # Zon nu nog 4 kW, over een halfuur weg.
+    start = datetime(2026, 12, 6, 12, 0, tzinfo=AMS)
+    o.hass.states["sensor.solcast_pv_forecast_forecast_today"] = SimpleNamespace(
+        state="5",
+        attributes={
+            "detailedForecast": [
+                {"period_start": (start + timedelta(minutes=30 * i)).isoformat(), "pv_estimate": kw}
+                for i, kw in enumerate([4.0, 0.2, 0.0, 0.0, 0.0])
+            ]
+        },
+    )
+    beheer = await _beheer(o)
+    await _minuten(beheer, o, 0, 10)
+    assert beheer.buffer is None
+    assert beheer.buffer_reden == "zon_stopt"
 
 
 async def test_zonnebuffer_uit_zonder_meter(omgeving):

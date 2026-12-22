@@ -61,6 +61,8 @@ class ZonnebufferActief(WarmtepompEntity, BinarySensorEntity):
             return {
                 "aan": self.beheer.zonnebuffer_aan,
                 "reden": self.beheer.buffer_reden,
+                # Doel voor een nieuwe buffer (in het legionellavenster de runtemperatuur).
+                "doel": self.beheer.buffer_doel(),
                 # Zo lang moet er overschot zijn voor de buffer start (voor de panelen).
                 "wacht_min": round(START_NA.total_seconds() / 60),
             }

@@ -1,10 +1,8 @@
-"""Websocket-API voor het paneel: legionellaruns lezen en wijzigen, ruimteregeling lezen."""
+"""Websocket-API voor het paneel: legionellaplanning lezen en wijzigen, ruimteregeling lezen."""
 
 from __future__ import annotations
 
-from datetime import time
 from typing import Any
-import uuid
 
 import voluptuous as vol
 
@@ -13,7 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 
 from .beheer import LegionellaBeheer
 from .const import DOMAIN, REGELING_NAAM
-from .legionella import MAX_TEMPERATUUR, MIN_TEMPERATUUR, LegionellaRun
+from .legionella import MAX_TEMPERATUUR, MIN_TEMPERATUUR, Instellingen
 
 
 def _beheer(hass: HomeAssistant) -> LegionellaBeheer | None:
@@ -29,18 +27,10 @@ def _niet_geladen(connection: websocket_api.ActiveConnection, msg_id: int) -> No
 def async_registreer(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_data)
     websocket_api.async_register_command(hass, ws_regeling)
-    websocket_api.async_register_command(hass, ws_run_bewaren)
-    websocket_api.async_register_command(hass, ws_run_verwijderen)
+    websocket_api.async_register_command(hass, ws_planning_bewaren)
     websocket_api.async_register_command(hass, ws_run_stoppen)
     websocket_api.async_register_command(hass, ws_meldingen)
     websocket_api.async_register_command(hass, ws_melding_bewaren)
-
-
-def _tijd(waarde: str) -> time:
-    try:
-        return time.fromisoformat(waarde).replace(second=0, microsecond=0)
-    except ValueError as err:
-        raise vol.Invalid("Ongeldige tijd") from err
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/data"})
@@ -79,54 +69,30 @@ def ws_regeling(
 
 @websocket_api.websocket_command(
     {
-        vol.Required("type"): f"{DOMAIN}/run_bewaren",
-        vol.Optional("run_id"): str,
-        vol.Required("dagen"): vol.All(
-            [vol.All(vol.Coerce(int), vol.Range(min=0, max=6))], vol.Length(min=1)
-        ),
-        vol.Required("start"): _tijd,
-        vol.Required("einde"): _tijd,
+        vol.Required("type"): f"{DOMAIN}/planning_bewaren",
+        vol.Required("actief"): bool,
+        vol.Required("interval_dagen"): vol.All(vol.Coerce(int), vol.Range(min=1, max=14)),
+        vol.Required("venster_dagen"): vol.All(vol.Coerce(int), vol.Range(min=0, max=13)),
+        vol.Required("duur_min"): vol.All(vol.Coerce(int), vol.Range(min=30, max=240)),
         vol.Required("temperatuur"): vol.All(
             vol.Coerce(int), vol.Range(min=MIN_TEMPERATUUR, max=MAX_TEMPERATUUR)
         ),
-        vol.Optional("actief", default=True): bool,
     }
 )
 @websocket_api.async_response
-async def ws_run_bewaren(
+async def ws_planning_bewaren(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Nieuwe run (zonder run_id) of een bestaande run wijzigen."""
+    """Instellingen van de legionellaplanning; het blok wordt opnieuw gekozen."""
     if (beheer := _beheer(hass)) is None:
         _niet_geladen(connection, msg["id"])
         return
-    if msg["start"] == msg["einde"]:
-        connection.send_error(msg["id"], "ongeldig", "Start- en eindtijd zijn gelijk")
+    if msg["venster_dagen"] >= msg["interval_dagen"]:
+        connection.send_error(msg["id"], "ongeldig", "Het venster moet vóór de laatste dag beginnen")
         return
-    run = LegionellaRun(
-        id=msg.get("run_id") or uuid.uuid4().hex[:8],
-        dagen=frozenset(msg["dagen"]),
-        start=msg["start"],
-        einde=msg["einde"],
-        temperatuur=msg["temperatuur"],
-        actief=msg["actief"],
-    )
-    await beheer.async_bewaar_run(run)
-    connection.send_result(msg["id"], {"run_id": run.id})
-
-
-@websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/run_verwijderen", vol.Required("run_id"): str}
-)
-@websocket_api.async_response
-async def ws_run_verwijderen(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
-) -> None:
-    if (beheer := _beheer(hass)) is None:
-        _niet_geladen(connection, msg["id"])
-        return
-    verwijderd = await beheer.async_verwijder_run(msg["run_id"])
-    connection.send_result(msg["id"], {"verwijderd": verwijderd})
+    instellingen = Instellingen.van_dict({k: msg[k] for k in Instellingen().naar_dict()})
+    await beheer.async_bewaar_instellingen(instellingen)
+    connection.send_result(msg["id"], beheer.paneel_data())
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/run_stoppen"})

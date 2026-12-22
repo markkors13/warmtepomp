@@ -11,10 +11,16 @@ Verdeling met de auto (Laadplanner):
   teruglevering genoeg voor de boiler, dan gaat de boiler voor en laadt de
   auto met wat overblijft (de Peblar regelt in zonmodus op de meter). Is het
   te weinig voor de boiler, dan gaat het naar de auto.
+
+Doeltemperatuur: zijn eigen temperatuur, of in het legionellavenster de
+runtemperatuur (zie legionella.buffer_doel). Voor de start kijkt het beheer met
+de zonvoorspelling vooruit (`haalbaar_doel`): blijft het overschot niet lang
+genoeg voor dat doel, dan een lager doel, of geen start ("zon_stopt").
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
@@ -37,6 +43,34 @@ MARGE = 1.0
 AUTO_LAADT_W = 50
 # De auto heeft zijn vertrekdoel als er minder dan dit (kWh) nodig is.
 AUTO_DOEL_MARGE_KWH = 0.05
+# Opwarmtijd van de boiler: ~5 minuten per graad (50 → 60 °C in ~50 minuten).
+MINUTEN_PER_GRAAD = 5
+MIN_OPWARMTIJD = timedelta(minutes=15)
+
+
+def opwarmtijd(boiler: float, doel: float) -> timedelta:
+    """Hoe lang de warmtepomp naar verwachting nodig heeft voor dit doel."""
+    return max(timedelta(minutes=MINUTEN_PER_GRAAD * max(doel - boiler, 0.0)), MIN_OPWARMTIJD)
+
+
+def haalbaar_doel(
+    doelen: Iterable[float],
+    boiler: float,
+    verwacht_w: Callable[[timedelta], float | None],
+    drempel_w: float,
+) -> float | None:
+    """Het hoogste doel waarvoor het overschot naar verwachting lang genoeg
+    blijft. `verwacht_w(duur)` geeft het gemiddelde verwachte overschot over de
+    komende `duur`, of None zonder voorspelling (dan geldt het doel als
+    haalbaar). Een doel waarvoor de boiler al te warm is om te laden, telt niet.
+    """
+    for doel in sorted(set(doelen), reverse=True):
+        if boiler > doel - HYSTERESE:
+            continue
+        gemiddeld = verwacht_w(opwarmtijd(boiler, doel))
+        if gemiddeld is None or gemiddeld >= drempel_w:
+            return doel
+    return None
 
 
 class Besluit(StrEnum):

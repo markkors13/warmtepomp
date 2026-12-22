@@ -46,7 +46,8 @@
           "netvermogen": "Netvermogen, slimme meter (sensor, W; negatief = teruglevering)",
           "laadplanner": "Laadplanner: strategie (sensor)",
           "auto_benodigd": "Laadplanner: benodigde energie voor het vertrekdoel (sensor, kWh)",
-          "auto_zon": "Laadplanner: laadvermogen zon (sensor, W)"
+          "auto_zon": "Laadplanner: laadvermogen zon (sensor, W)",
+          "weer": "Weersverwachting (buitentemperatuur per uur, voor het plannen van legionellaruns)"
         }
       }
     }
@@ -98,12 +99,13 @@
           "netvermogen": "Netvermogen, slimme meter (sensor, W; negatief = teruglevering)",
           "laadplanner": "Laadplanner: strategie (sensor)",
           "auto_benodigd": "Laadplanner: benodigde energie voor het vertrekdoel (sensor, kWh)",
-          "auto_zon": "Laadplanner: laadvermogen zon (sensor, W)"
+          "auto_zon": "Laadplanner: laadvermogen zon (sensor, W)",
+          "weer": "Weersverwachting (buitentemperatuur per uur, voor het plannen van legionellaruns)"
         },
         "data_description": {
           "normale_temperatuur": "Na een legionellarun terug naar deze temperatuur als de boiler bij de start al op runtemperatuur stond.",
           "zonnebuffer": "Warmt de boiler extra op als er zonnestroom over is. De auto gaat voor zolang hij nog energie nodig heeft voor zijn vertrekdoel. Daarna telt wat hij op zon laadt mee als overschot: is dat genoeg voor de boiler, dan gaat de boiler voor; anders gaat het naar de auto.",
-          "buffer_temperatuur": "De warmtepomp start pas als de boiler 8 °C onder deze temperatuur zit.",
+          "buffer_temperatuur": "De warmtepomp start pas als de boiler 8 °C onder deze temperatuur zit. In het legionellavenster gaat de buffer naar de runtemperatuur, zodat een zonnige dag de run vervangt.",
           "buffer_overschot": "Zoveel overschot, 10 minuten lang, voordat de buffer start: teruglevering plus wat de auto boven zijn vertrekdoel op zon laadt."
         }
       }

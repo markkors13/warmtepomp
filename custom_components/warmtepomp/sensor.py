@@ -53,9 +53,17 @@ class VolgendeRunSensor(WarmtepompEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         volgende = self.beheer.volgende()
-        if volgende is None:
+        gepland = self.beheer.gepland
+        if volgende is None or gepland is None:
             return {}
-        return {"einde": volgende.einde.isoformat(), "temperatuur": volgende.temperatuur}
+        return {
+            "einde": volgende.einde.isoformat(),
+            "temperatuur": volgende.temperatuur,
+            "vast": bool(gepland.get("vast")),
+            "verwachte_stroom_kwh": gepland.get("stroom_kwh"),
+            "verwachte_zon_kwh": gepland.get("zon_kwh"),
+            "verwachte_buitentemperatuur": gepland.get("buiten"),
+        }
 
 
 class _WarmteEntity(WarmtepompEntity, SensorEntity):

@@ -30,9 +30,15 @@ const COP_PERIODES = [
 ];
 // Minder stroom dan dit in een periode: geen COP (te onnauwkeurig).
 const COP_MIN_KWH = 0.2;
-const DAGEN = ["ma", "di", "wo", "do", "vr", "za", "zo"];
-// Standaard voor een nieuwe run: zondag 16:00–17:30, 65 °C.
-const NIEUWE_RUN = { dagen: [6], start: "16:00", einde: "17:30", temperatuur: 65, actief: true };
+// Instellingen van de legionellaplanning: [veld, label, min, max, stap, eenheid].
+const PLANNING_VELDEN = [
+  ["interval_dagen", "Uiterlijk elke", 2, 14, 1, "dagen"],
+  ["venster_dagen", "Venster begint na", 0, 13, 1, "dagen"],
+  ["duur_min", "Duur van een run", 30, 240, 30, "min"],
+  ["temperatuur", "Runtemperatuur", 55, 75, 1, "°C"],
+];
+// Waardoor de boiler voor het laatst op runtemperatuur kwam.
+const HEET_BRON = { run: "legionellarun", zonnebuffer: "zonnebuffer", boiler: "boiler" };
 const TABS = [
   ["status", "Status"],
   ["grafieken", "Grafieken"],
@@ -351,6 +357,91 @@ const schemaSlang = (pad, actief, stroomt, verloopId) =>
   `<path class="buis slang" ${actief ? `style="stroke:url(#${verloopId})"` : ""} d="${pad}"/>` +
   (actief && stroomt ? `<path class="stroom dun" d="${pad}"/>` : "");
 
+// Spiraal in de boiler als vloeiende golf tussen xL en xR, van y1 naar y2, in n
+// halve slagen. Begint links of rechts (bij x0, de aansluiting); het laatste
+// stuk loopt vlak uit naar de uitgang.
+const schemaSpiraal = (xL, xR, y1, y2, n, startLinks, x0) => {
+  const s = (y2 - y1) / n;
+  const k = (xR - xL) * 0.18;
+  const r = (v) => Math.round(v * 10) / 10;
+  let links = startLinks;
+  let y = y1;
+  let pad = `M${x0 ?? (links ? xL : xR)} ${y1}`;
+  for (let i = 0; i < n; i++) {
+    const van = links ? xL : xR;
+    const naar = links ? xR : xL;
+    const c1x = i === 0 ? van + (naar - van) * 0.4 : links ? xL - k : xR + k;
+    const laatste = i === n - 1;
+    const c2x = laatste ? naar + (van - naar) * 0.4 : links ? xR + k : xL - k;
+    const c2y = laatste ? y + s : y + s / 2;
+    pad += ` C${r(c1x)} ${r(y + s / 2)} ${r(c2x)} ${r(c2y)} ${naar} ${r(y + s)}`;
+    y += s;
+    links = !links;
+  }
+  return pad;
+};
+
+// Vloerverwarming als slakkenhuis: een dubbele rechthoekige spiraal in
+// [x1,x2]×[y1,y2] met afstand g tussen de leidingen. De aanvoer draait met de
+// klok mee naar binnen, keert in het midden met een S om en loopt tussen de
+// aanvoerlussen terug (de spiraal 180° gedraaid). spiegel: begin rechtsboven.
+const schemaSlakPunten = (x1, x2, y1, y2, g, spiegel) => {
+  const pts = [[x1, y1]];
+  let x = x1;
+  let y = y1;
+  for (let q = 0; ; q++) {
+    const inset = ((q + 1) * g) / 2;
+    let nx = x;
+    let ny = y;
+    if (q % 4 === 0) nx = x2 - inset;
+    else if (q % 4 === 1) ny = y2 - inset;
+    else if (q % 4 === 2) nx = x1 + inset;
+    else ny = y1 + inset;
+    if (Math.abs(nx - x) + Math.abs(ny - y) < g * 1.5) break;
+    pts.push([nx, ny]);
+    x = nx;
+    y = ny;
+  }
+  // De binnenste horizontale baan loopt door tot het midden; daar de S.
+  if (pts.length % 2 === 1) pts.pop();
+  pts[pts.length - 1] = [(x1 + x2) / 2, pts[pts.length - 1][1]];
+  const terug = pts.map(([px, py]) => [x1 + x2 - px, y1 + y2 - py]).reverse();
+  const alle = [...pts, ...terug];
+  return spiegel ? alle.map(([px, py]) => [x1 + x2 - px, py]) : alle;
+};
+
+// Lijn door punten met afgeronde hoeken.
+const schemaRond = (punten, straal = 5) => {
+  const pts = punten.filter((pt, i) => i === 0 || pt[0] !== punten[i - 1][0] || pt[1] !== punten[i - 1][1]);
+  const f = (v) => Math.round(v * 10) / 10;
+  let pad = `M${f(pts[0][0])} ${f(pts[0][1])}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [ax, ay] = pts[i - 1];
+    const [bx, by] = pts[i];
+    const [cx, cy] = pts[i + 1];
+    const l1 = Math.hypot(bx - ax, by - ay);
+    const l2 = Math.hypot(cx - bx, cy - by);
+    const r = Math.min(straal, l1 / 2, l2 / 2);
+    pad += ` L${f(bx - ((bx - ax) / l1) * r)} ${f(by - ((by - ay) / l1) * r)}`;
+    pad += ` Q${f(bx)} ${f(by)} ${f(bx + ((cx - bx) / l2) * r)} ${f(by + ((cy - by) / l2) * r)}`;
+  }
+  const z = pts[pts.length - 1];
+  return `${pad} L${f(z[0])} ${f(z[1])}`;
+};
+
+// Slakkenhuis van begin naar eind: aanvoer oranje, retour blauw (grijs als er
+// geen water door gaat), met de stroom over de hele lengte.
+const schemaSlak = (begin, eind, rand, actief, stroomt) => {
+  const pts = schemaSlakPunten(...rand);
+  const m = pts.length / 2;
+  const midden = [(pts[m - 1][0] + pts[m][0]) / 2, (pts[m - 1][1] + pts[m][1]) / 2];
+  const kleur = (k) => (actief ? ` style="stroke:var(${k})"` : "");
+  const heel = schemaRond([begin, ...pts, eind]);
+  return `<path class="buis slang"${kleur("--wp-water")} d="${schemaRond([midden, ...pts.slice(m), eind])}"/>` +
+    `<path class="buis slang"${kleur("--wp-warm")} d="${schemaRond([begin, ...pts.slice(0, m), midden])}"/>` +
+    (actief && stroomt ? `<path class="stroom dun" d="${heel}"/>` : "");
+};
+
 const schemaVerloop = (id, x1, y1, x2, y2) =>
   `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">` +
   `<stop offset="0" stop-color="var(--wp-warm)"/><stop offset="1" stop-color="var(--wp-water)"/></linearGradient>`;
@@ -382,7 +473,7 @@ function schemaBreed(d) {
   const cv = !ww;
   return `
   <svg class="schema" viewBox="0 0 960 545" role="img" aria-label="Installatieschema warmtepomp">
-    <defs>${schemaVerloop("sch-vv", 0, 170, 0, 330)}${schemaVerloop("sch-spiraal", 0, 250, 0, 370)}${schemaVerloop("sch-cond", 0, 240, 0, 380)}</defs>
+    <defs>${schemaVerloop("sch-spiraal", 0, 250, 0, 370)}${schemaVerloop("sch-cond", 0, 240, 0, 380)}</defs>
 
     <line class="muur" x1="285" y1="18" x2="285" y2="540"/>
     <text x="273" y="30" class="t-muur e">BUITEN</text>
@@ -433,10 +524,10 @@ function schemaBreed(d) {
     <text x="580" y="164" class="t-sub m">${d.boilerDoel === null ? "" : `doel ${graden(d.boilerDoel, 0)}`}</text>
     ${leg ? `<text x="580" y="196" class="t-leg m">legionella</text><text x="580" y="212" class="t-leg m">tot ${leg}</text>`
       : d.zon ? `<text x="580" y="196" class="t-zon m">zonnebuffer</text><text x="580" y="212" class="t-zon m">tot ${graden(d.zon, 0)}</text>` : ""}
-    ${schemaSlang("M540 250 L620 270 L540 290 L620 310 L540 330 L620 350 L540 370", ww, p, "sch-spiraal")}
+    ${schemaSlang(schemaSpiraal(540, 620, 250, 370, 10, true), ww, p, "sch-spiraal")}
 
     <rect class="vloer" x="760" y="170" width="180" height="160" rx="10"/>
-    ${schemaSlang("M780 170 V190 H920 V215 H780 V240 H920 V265 H780 V290 H920 V330", cv, p, "sch-vv")}
+    ${schemaSlak([780, 170], [920, 330], [780, 920, 188, 312, 12, false], cv, p)}
     <text x="835" y="356" class="t-kop m">Vloerverwarming</text>
     <text x="835" y="380" class="t-label m">Woonkamer <tspan class="t-kop">${graden(d.binnen)}</tspan></text>
     <text x="835" y="400" class="t-sub m">${d.binnenWens === null ? "" : `wens ${graden(d.binnenWens, 0)}`}</text>
@@ -457,7 +548,7 @@ function schemaStaand(d) {
   const omhoog = `transform="translate(0 -${SCHEMA_STAAND_INKORTEN})"`;
   return `
   <svg class="schema" viewBox="-10 0 420 ${1040 - SCHEMA_STAAND_INKORTEN}" role="img" aria-label="Installatieschema warmtepomp">
-    <defs>${schemaVerloop("sch-vv-s", 0, 865, 0, 945)}${schemaVerloop("sch-spiraal-s", 0, 660, 0, 780)}${schemaVerloop("sch-cond-s", 235, 0, 165, 0)}</defs>
+    <defs>${schemaVerloop("sch-spiraal-s", 0, 660, 0, 780)}${schemaVerloop("sch-cond-s", 235, 0, 165, 0)}</defs>
 
     <g ${omhoog}>
     ${schemaBuis("M235 278 V540", "warm", true, p)}
@@ -509,7 +600,7 @@ function schemaStaand(d) {
 
     <rect class="vat ${leg ? "legionella" : d.zon ? "zon" : ""}" x="148" y="610" width="104" height="210" rx="22"
       style="fill:color-mix(in srgb, ${schemaWaterKleur(d.boiler)} 22%, var(--wp-kaart))"/>
-    ${schemaSlang("M235 660 L180 676 L230 694 L180 712 L230 730 L180 748 L230 766 L180 780", ww, p, "sch-spiraal-s")}
+    ${schemaSlang(schemaSpiraal(180, 230, 660, 780, 11, false, 235), ww, p, "sch-spiraal-s")}
     <text x="264" y="640" class="t-kop">Warmwaterboiler</text>
     <text x="264" y="676" class="t-groot">${fmt(d.boiler, 1)}<tspan class="t-label"> °C</tspan></text>
     <text x="264" y="698" class="t-sub">${d.boilerDoel === null ? "" : `doel ${graden(d.boilerDoel, 0)}`}</text>
@@ -517,7 +608,7 @@ function schemaStaand(d) {
       : d.zon ? `<text x="264" y="724" class="t-zon">zonnebuffer tot ${graden(d.zon, 0)}</text>` : ""}
 
     <rect class="vloer" x="30" y="850" width="340" height="110" rx="10"/>
-    ${schemaSlang("M360 865 H45 V885 H355 V905 H45 V925 H355 V945 H45", cv, p, "sch-vv-s")}
+    ${schemaSlak([360, 865], [45, 945], [45, 355, 865, 945, 10, true], cv, p)}
     <text x="200" y="990" class="t-kop m">Vloerverwarming</text>
     <text x="200" y="1012" class="t-label m">Woonkamer <tspan class="t-kop">${graden(d.binnen)}</tspan>${d.binnenWens === null ? "" : ` · wens ${graden(d.binnenWens, 0)}`}</text>
     <text x="200" y="1032" class="t-sub m">${[schemaVocht(d), schemaDauw(d)].filter(Boolean).join(" · ")}</text>
@@ -693,12 +784,8 @@ class WarmtepompPanel extends HTMLElement {
     root.addEventListener("change", (ev) => this._wijziging(ev));
     root.addEventListener("input", (ev) => this._invoer(ev));
     this._scroll.addEventListener("scroll", () => (this._gescrold = Date.now()), { passive: true });
-    root.addEventListener("focusout", (ev) => {
-      this._tijdBevestigen(ev.target);
+    root.addEventListener("focusout", () => {
       if (this._uitgesteld) setTimeout(() => this._render(), 0);
-    });
-    root.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") this._tijdBevestigen(ev.target);
     });
     root.addEventListener("pointermove", (ev) => this._tip(ev));
     root.addEventListener("pointerdown", (ev) => this._tip(ev));
@@ -1166,20 +1253,11 @@ class WarmtepompPanel extends HTMLElement {
         this._render();
         this._laadHistorie(true);
         break;
-      case "run-dag":
-        this._runDag(doel.dataset.run, Number(waarde));
-        break;
-      case "run-actief":
-        this._runWijzigen(doel.dataset.run, { actief: waarde !== "aan" });
-        break;
-      case "run-verwijderen":
-        if (confirm("Deze legionellarun verwijderen?")) this._runVerwijderen(doel.dataset.run);
-        break;
-      case "run-toevoegen":
-        this._runBewaren({ ...NIEUWE_RUN }, "run-nieuw");
+      case "planning-actief":
+        this._planningBewaren({ actief: waarde !== "aan" });
         break;
       case "run-stoppen":
-        if (confirm("De lopende legionellarun nu stoppen? De boiler gaat terug naar de vorige temperatuur.")) this._runStoppen();
+        if (confirm("De lopende legionellarun nu stoppen? De boiler gaat terug naar de vorige temperatuur; vandaag volgt geen nieuwe run.")) this._runStoppen();
         break;
       case "opties":
         this._navigeer("/config/integrations/integration/warmtepomp");
@@ -1200,88 +1278,45 @@ class WarmtepompPanel extends HTMLElement {
 
   _wijziging(ev) {
     const el = ev.target;
-    if (!el.dataset.run || !el.dataset.veld) return;
-    // Tijden pas bewaren als de kiezer dicht is (focus weg of Enter): iOS
-    // stuurt al een change bij elke draai aan het wiel, vóór "Gereed".
-    if (el.dataset.veld === "temperatuur") this._runWijzigen(el.dataset.run, { temperatuur: Number(el.value) });
-  }
-
-  _tijdBevestigen(el) {
-    const veld = el?.dataset?.veld;
-    if (!el?.dataset?.run || (veld !== "start" && veld !== "einde") || !el.value) return;
-    const run = this._run(el.dataset.run);
-    const waarde = el.value.slice(0, 5);
-    if (!run || run[veld] === waarde) return;
-    const ander = veld === "start" ? run.einde : run.start;
-    if (waarde === ander) {
-      this._melding("Start- en eindtijd mogen niet gelijk zijn.");
-      el.value = run[veld];
-      return;
-    }
-    this._runWijzigen(el.dataset.run, { [veld]: waarde });
+    if (el.dataset.planning) this._planningBewaren({ [el.dataset.planning]: Number(el.value) });
   }
 
   _invoer(ev) {
     const el = ev.target;
     if (el.type === "range" && el.dataset.toon) {
       const uit = this.shadowRoot.getElementById(el.dataset.toon);
-      if (uit) uit.textContent = `${el.value} °C`;
+      if (uit) uit.textContent = `${el.value} ${el.dataset.eenheid || "°C"}`;
     }
   }
 
-  // -- legionellaruns -------------------------------------------------------
+  // -- legionellaplanning ---------------------------------------------------
 
-  _run(id) {
-    return (this._data?.runs || []).find((run) => run.id === id);
-  }
-
-  _runDag(id, dag) {
-    const run = this._run(id);
-    if (!run) return;
-    const dagen = run.dagen.includes(dag) ? run.dagen.filter((d) => d !== dag) : [...run.dagen, dag].sort();
-    if (!dagen.length) {
-      this._melding("Kies minstens één dag.");
-      return;
-    }
-    this._runWijzigen(id, { dagen });
-  }
-
-  _runWijzigen(id, wijziging) {
-    const run = this._run(id);
-    if (!run) return;
-    // Direct tonen; de server bevestigt bij het volgende laden.
-    Object.assign(run, wijziging);
-    this._runBewaren(run, id);
-  }
-
-  async _runBewaren(run, sleutel) {
-    this._bezig.add(sleutel);
+  async _planningBewaren(wijziging) {
+    const p = this._data?.planning;
+    if (!p) return;
+    const nieuw = { ...p, ...wijziging };
+    // Het venster begint altijd vóór de laatste dag.
+    if (nieuw.venster_dagen >= nieuw.interval_dagen) nieuw.venster_dagen = nieuw.interval_dagen - 1;
+    // Direct tonen; de server bevestigt.
+    Object.assign(p, nieuw);
+    this._bezig.add("planning");
     this._render();
     try {
-      await this._hass.callWS({
-        type: "warmtepomp/run_bewaren",
-        ...(run.id ? { run_id: run.id } : {}),
-        dagen: run.dagen,
-        start: run.start,
-        einde: run.einde,
-        temperatuur: run.temperatuur,
-        actief: run.actief,
+      this._data = await this._hass.callWS({
+        type: "warmtepomp/planning_bewaren",
+        actief: nieuw.actief,
+        interval_dagen: nieuw.interval_dagen,
+        venster_dagen: nieuw.venster_dagen,
+        duur_min: nieuw.duur_min,
+        temperatuur: nieuw.temperatuur,
       });
     } catch (err) {
       this._melding(foutTekst(err));
+      this._laad();
     } finally {
-      this._bezig.delete(sleutel);
+      this._bezig.delete("planning");
     }
-    this._laad();
-  }
-
-  async _runVerwijderen(id) {
-    try {
-      await this._hass.callWS({ type: "warmtepomp/run_verwijderen", run_id: id });
-    } catch (err) {
-      this._melding(foutTekst(err));
-    }
-    this._laad();
+    this._render();
   }
 
   async _runStoppen() {
@@ -1623,6 +1658,7 @@ class WarmtepompPanel extends HTMLElement {
       boiler_warm: `De boiler is nog warm genoeg (boven ${grens}).`,
       vandaag_al: "Vandaag heeft de buffer al gedraaid.",
       legionellarun: "Er loopt een legionellarun.",
+      zon_stopt: "Volgens de zonvoorspelling is het overschot weg voordat de boiler warm is.",
     };
     const KLAAR = {
       op_temperatuur: "op temperatuur",
@@ -1641,8 +1677,11 @@ class WarmtepompPanel extends HTMLElement {
       kop = `Loopt · boiler naar ${graden(temp, 0)}`;
       tekst = "Daarna terug naar de normale temperatuur. Stopt als het overschot een kwartier weg is of de auto energie nodig heeft voor zijn vertrekdoel.";
     } else {
-      kop = "Wacht";
+      kop = `Wacht · volgende buffer naar ${graden(z.temperatuur, 0)}`;
       tekst = WACHT[z.reden] || WACHT.geen_overschot;
+      if (z.eigen_temperatuur !== undefined && z.temperatuur > z.eigen_temperatuur) {
+        tekst += " In het legionellavenster gaat hij naar de runtemperatuur, zodat hij de run kan vervangen.";
+      }
     }
     const l = z.laatste;
     const vorige = l
@@ -1678,14 +1717,43 @@ class WarmtepompPanel extends HTMLElement {
       </section>`;
     }
     const v = d.volgende;
+    const p = d.planning || {};
+    const g = p.gepland;
+    let verwachting = "";
+    if (v && g) {
+      const kwh = (waarde) => `${fmt(waarde, 1)} kWh`;
+      const zon = g.zon_kwh >= 0.05 ? `, waarvan ~${kwh(g.zon_kwh)} zon` : "";
+      const buiten = g.buiten === null || g.buiten === undefined ? "" : ` · buiten ~${graden(g.buiten, 0)}`;
+      const waarom = g.bron === "vast"
+        ? "Geen zonvoorspelling: vast tijdstip op de laatste dag."
+        : "Gekozen op de minste netstroom per dag sinds de boiler voor het laatst heet was.";
+      verwachting = `<p class="sub">Verwacht ~${kwh(g.stroom_kwh)} stroom${zon}${buiten}. ${waarom}</p>`;
+    }
+    const chip = v && g?.vast ? ' <span class="chip">ligt vast</span>' : "";
     return `<section class="kaart">
       <div class="label">Volgende legionellarun</div>
       ${v
-        ? `<div class="middel">${this._dag(v.start)} · ${this._tijd(v.start)}–${this._tijd(v.einde)}</div>
-           <p class="sub">Boiler naar ${graden(v.temperatuur, 0)}, daarna terug naar de huidige temperatuur.</p>`
-        : '<div class="middel">Geen run gepland</div><p class="sub">Voeg een run toe of zet er een aan via Instellingen.</p>'}
+        ? `<div class="middel">${this._dag(v.start)} · ${this._tijd(v.start)}–${this._tijd(v.einde)}${chip}</div>
+           <p class="sub">Boiler naar ${graden(v.temperatuur, 0)}, daarna terug naar de huidige temperatuur.</p>
+           ${verwachting}`
+        : p.actief === false
+          ? '<div class="middel">Planning staat uit</div><p class="sub">Zet de legionellaplanning aan via Instellingen.</p>'
+          : '<div class="middel">Nog niet gepland</div>'}
+      ${this._heetRegel()}
       ${vorige}
     </section>`;
+  }
+
+  // Wanneer de boiler voor het laatst heet was, en het venster dat daarop volgt.
+  _heetRegel() {
+    const p = this._data?.planning;
+    if (!p) return "";
+    const h = p.laatste_heet;
+    const datum = (iso) => this._tijd(`${iso}T12:00:00`, { weekday: "short", day: "numeric", month: "short" });
+    const laatste = h
+      ? `Laatst heet: ${this._dagTijd(h.moment)} · ${esc(HEET_BRON[h.bron] || h.bron)}${h.temperatuur === null || h.temperatuur === undefined ? "" : ` · ${graden(h.temperatuur, 0)}`}.`
+      : "Nog niet heet geweest sinds de planning bestaat.";
+    return `<p class="sub">${laatste} Venster vanaf ${datum(p.venster_vanaf)}, uiterlijk ${datum(p.uiterlijk)}.</p>`;
   }
 
   // -- Grafieken ------------------------------------------------------------
@@ -2375,44 +2443,32 @@ class WarmtepompPanel extends HTMLElement {
 
   _instellingen() {
     const d = this._data;
-    const runs = (d.runs || []).map((run) => {
-      const id = esc(run.id);
-      const bezig = this._bezig.has(run.id) ? "disabled" : "";
-      const dagknoppen = DAGEN.map((naam, dag) => {
-        const aan = run.dagen.includes(dag);
-        return `<button class="${aan ? "actief" : ""}" data-actie="run-dag" data-run="${id}" data-waarde="${dag}" aria-pressed="${aan}" ${bezig}>${naam}</button>`;
-      }).join("");
-      const overNacht = run.einde <= run.start;
-      return `<section class="kaart">
-        <div class="schakelrij">
-          <div><div class="rij-titel">${esc(run.label)} · ${esc(run.start)}–${esc(run.einde)}</div><div class="sub">Legionellarun · ${fmt(run.temperatuur)} °C${overNacht ? " · loopt door tot de volgende dag" : ""}</div></div>
-          <button class="schakelaar ${run.actief ? "aan" : ""}" role="switch" aria-checked="${run.actief}" aria-label="Run ${esc(run.label)} actief" data-actie="run-actief" data-run="${id}" data-waarde="${run.actief ? "aan" : "uit"}" ${bezig}><span></span></button>
-        </div>
-        <div class="formulier ${run.actief ? "" : "gedimd"}">
-          <div class="dagen" role="group" aria-label="Dagen">${dagknoppen}</div>
-          <div class="tijden">
-            <label>Start<input type="time" value="${esc(run.start)}" data-run="${id}" data-veld="start"></label>
-            <label>Einde<input type="time" value="${esc(run.einde)}" data-run="${id}" data-veld="einde"></label>
-          </div>
-          <label>Doeltemperatuur <output id="temp-${id}">${fmt(run.temperatuur)} °C</output>
-            <input type="range" min="55" max="75" step="1" value="${run.temperatuur}" data-run="${id}" data-veld="temperatuur" data-toon="temp-${id}">
-          </label>
-          <button class="knop licht" data-actie="run-verwijderen" data-run="${id}">Run verwijderen</button>
-        </div>
-      </section>`;
+    const p = d.planning || {};
+    const bezig = this._bezig.has("planning") ? "disabled" : "";
+    const velden = PLANNING_VELDEN.map(([veld, label, min, max, stap, eenheid]) => {
+      const bovengrens = veld === "venster_dagen" ? Math.max((p.interval_dagen ?? 7) - 1, 0) : max;
+      const waarde = p[veld] ?? min;
+      return `<label>${label} <output id="planning-${veld}">${fmt(waarde)} ${eenheid}</output>
+        <input type="range" min="${min}" max="${bovengrens}" step="${stap}" value="${waarde}" data-planning="${veld}" data-toon="planning-${veld}" data-eenheid="${eenheid}" ${bezig}>
+      </label>`;
     }).join("");
+    const bronnen = [p.zonprognose ? "zonvoorspelling (Solcast)" : null, p.weer ? "weersverwachting" : null].filter(Boolean);
 
     return `
-      ${d.lopend ? this._legionellaKaart(true) : ""}
       <h2 class="tussenkop">Legionella</h2>
-      ${runs || '<section class="kaart"><p class="sub">Nog geen legionellaruns.</p></section>'}
-      <button class="knop" data-actie="run-toevoegen" ${this._bezig.has("run-nieuw") ? "disabled" : ""}>Legionellarun toevoegen</button>
-      <p class="sub uitleg">Tijdens een run zet de integratie de gewenste boilertemperatuur op de doeltemperatuur en na afloop terug op de waarde van daarvoor. Stond de boiler bij de start al op runtemperatuur, dan gaat hij terug naar ${graden(d.normale_temperatuur, 0)}.</p>
-      ${!d.lopend && d.laatste ? this._legionellaKaart(false) : ""}
+      ${this._legionellaKaart(true)}
+      <section class="kaart">
+        <div class="schakelrij">
+          <div><div class="rij-titel">Legionellaplanning</div><div class="sub">${p.actief ? `Uiterlijk elke ${fmt(p.interval_dagen)} dagen naar ${graden(p.temperatuur, 0)}` : "Uit: geen runs"}</div></div>
+          <button class="schakelaar ${p.actief ? "aan" : ""}" role="switch" aria-checked="${!!p.actief}" aria-label="Legionellaplanning aan" data-actie="planning-actief" data-waarde="${p.actief ? "aan" : "uit"}" ${bezig}><span></span></button>
+        </div>
+        <div class="formulier ${p.actief ? "" : "gedimd"}">${velden}</div>
+      </section>
+      <p class="sub uitleg">Elke keer dat de boiler de runtemperatuur haalt, door een run of door de zonnebuffer, begint de teller opnieuw. Vanaf het venster gaat de zonnebuffer naar de runtemperatuur, zodat een zonnige dag de run vervangt. Lukt dat niet, dan draait de run uiterlijk op de laatste dag, overdag, in het blok dat per dag de minste netstroom kost: zo laat mogelijk, tenzij een eerder blok veel zonniger of warmer is. ${bronnen.length ? `De keuze gebruikt de ${bronnen.join(" en de ")}.` : "Zonder voorspelling draait de run om 13:00 op de laatste dag."} Het blok ligt vast vanaf 2 uur voor de start. Na de run gaat de boiler terug naar de vorige temperatuur, of naar ${graden(d.normale_temperatuur, 0)} als hij al op runtemperatuur stond.</p>
 
       <h2 class="tussenkop">Zonnebuffer</h2>
       ${this._zonnebufferKaart()}
-      <p class="sub uitleg">Bij zonnestroom over zet de integratie de boiler tijdelijk op ${graden(d.zonnebuffer?.temperatuur ?? 60, 0)}, hooguit één keer per dag. Zo valt de gewone opwarmronde later op de dag of de volgende ochtend vaak weg. Een legionellarun gaat voor, en de auto zolang hij nog energie nodig heeft voor zijn vertrekdoel. Daarna telt wat de auto op zon laadt mee als overschot: is het genoeg voor de boiler, dan gaat de boiler voor en laadt de auto met de rest.</p>
+      <p class="sub uitleg">Bij zonnestroom over zet de integratie de boiler tijdelijk op ${graden(d.zonnebuffer?.eigen_temperatuur ?? 60, 0)}, in het legionellavenster op ${graden(p.temperatuur ?? 65, 0)}, hooguit één keer per dag. Vooraf kijkt hij met de zonvoorspelling of het overschot lang genoeg blijft; zo niet, dan een lagere temperatuur of geen start. Een legionellarun gaat voor, en de auto zolang hij nog energie nodig heeft voor zijn vertrekdoel. Daarna telt wat de auto op zon laadt mee als overschot: is het genoeg voor de boiler, dan gaat de boiler voor en laadt de auto met de rest.</p>
 
       ${this._meldingenKaart()}
 

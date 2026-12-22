@@ -16,9 +16,9 @@ dezelfde stijl als de Laadplanner. Vervangt het Lovelace-dashboard
 - **Grafieken**: temperaturen, boiler, aanvoer/retour, vermogen, statusbalk
   (12 uur tot een week), het verbruik per dag over 14 dagen en de COP per
   dag, week of maand.
-- **Instellingen**: terugkerende legionellaruns met weekdagen, start- en
-  eindtijd en doeltemperatuur; daaronder de huidige instellingen van de
-  warmtepomp.
+- **Instellingen**: de legionellaplanning (interval, venster, duur en
+  runtemperatuur) met de geplande run en waarom die gekozen is; daaronder de
+  huidige instellingen van de warmtepomp.
 
 ## COP
 
@@ -96,17 +96,39 @@ vergelijking met `fc_min`; andere voorwaarden tellen als niet vervuld.
 
 ## Legionellaruns
 
+Er is geen vast weekschema. De integratie telt de kalenderdagen sinds de
+boiler voor het laatst heet was: op de runtemperatuur min 1 °C, door een run,
+de zonnebuffer of anders. Elke hete periode zet de teller op nul.
+
+- **Venster** (standaard vanaf dag 3): de zonnebuffer gaat naar de
+  runtemperatuur in plaats van zijn eigen temperatuur, zodat een zonnige dag
+  de run vervangt. Haalt de zonnebuffer de runtemperatuur, dan vervalt de
+  geplande run (met een melding).
+- **Run** uiterlijk op de laatste dag (standaard dag 7), overdag. De planner
+  kiest het blok met de minste netstroom per dag sinds de laatste hete
+  periode: verwachte stroom van de run (bij de verwachte buitentemperatuur,
+  via een eenvoudige COP) min de verwachte zon (Solcast), gedeeld door het
+  aantal dagen. Zo draait de run zo laat mogelijk, tenzij een eerder blok
+  veel zonniger of warmer is. Zonder zonvoorspelling: 13:00 op de laatste
+  dag. Is er die dag geen daglicht meer, dan de volgende ochtend.
+- Het blok wordt elk kwartier opnieuw gekozen en ligt vast vanaf 2 uur voor
+  de start. Na **Stoppen** volgt die dag geen nieuwe run.
+
+Interval, venster, duur en runtemperatuur staan in het paneel onder
+Instellingen. De weersverwachting komt uit de rol `weer` (standaard
+`weather.open_meteo`, verwachting per uur).
+
 Bij de start zet de integratie de gewenste boilertemperatuur op de
-doeltemperatuur en onthoudt de waarde van daarvoor; bij het einde zet ze die
-terug. Een eindtijd op of vóór de starttijd loopt door tot de volgende dag.
-De toestand staat in de opslag, dus een herstart midden in een run zet de
+runtemperatuur en onthoudt de waarde van daarvoor; bij het einde zet ze die
+terug. De toestand staat in de opslag, dus een herstart midden in een run zet de
 boiler daarna alsnog terug. Lukt het zetten niet (ebusd weg), dan probeert ze
 het elke minuut opnieuw.
 
 Entiteiten:
 
 - `binary_sensor.warmtepomp_legionellarun`: aan tijdens een run.
-- `sensor.warmtepomp_volgende_legionellarun`: start van de volgende run.
+- `sensor.warmtepomp_volgende_legionellarun`: start van de geplande run, met
+  de verwachte stroom, zon en buitentemperatuur als attributen.
 
 Meldingen gaan naar de notify-dienst uit de opties (standaard de enige
 Companion-app), of anders als melding in Home Assistant.
@@ -121,7 +143,11 @@ De integratie kijkt elke halve minuut naar de slimme meter (rol
 - **Start:** minstens 2.500 W teruglevering, 10 minuten lang, en de boiler
   zit op of onder de buffertemperatuur min 8 °C (de hysterese van de
   thermostaat; anders start de warmtepomp niet). De gewenste
-  boilertemperatuur gaat dan naar de buffertemperatuur (standaard 60 °C).
+  boilertemperatuur gaat dan naar de buffertemperatuur (standaard 60 °C), of
+  in het legionellavenster naar de runtemperatuur.
+- **Vooruitkijken:** met de Solcast-voorspelling schat de integratie of het
+  overschot blijft tot de boiler warm is (ongeveer 5 minuten per graad). Zo
+  niet, dan de lagere temperatuur, of geen start (reden `zon_stopt`).
 - **Stop:** de boiler is op temperatuur, de woning neemt een kwartier lang
   meer dan 1 kW af, of de buffer loopt 3 uur. Daarna terug naar de normale
   temperatuur.

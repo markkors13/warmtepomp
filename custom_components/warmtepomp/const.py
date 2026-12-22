@@ -53,6 +53,8 @@ CONF_AUTO_ZON = "auto_zon"
 # vertrekdoel (CONF_AUTO_BENODIGD), niet tot zijn laadlimiet.
 CONF_LAADSTAND = "laadstand"
 CONF_LAADDOEL = "laaddoel"
+# Legionellaplanning: buitentemperatuur per uur voor de keuze van het blok.
+CONF_WEER = "weer"
 
 # (rol, domeinen, verplicht). Volgorde = volgorde in het formulier.
 ENTITEIT_VELDEN: list[tuple[str, list[str], bool]] = [
@@ -92,6 +94,7 @@ ENTITEIT_VELDEN: list[tuple[str, list[str], bool]] = [
     (CONF_LAADPLANNER, ["sensor"], False),
     (CONF_AUTO_BENODIGD, ["sensor"], False),
     (CONF_AUTO_ZON, ["sensor"], False),
+    (CONF_WEER, ["weather"], False),
 ]
 
 # Standaardwaarden, gecontroleerd in Home Assistant op 2026-12-06.
@@ -135,15 +138,26 @@ STANDAARD_ENTITEITEN: dict[str, str] = {
     # Verdeling met de auto, toegevoegd op 2026-12-15.
     CONF_AUTO_BENODIGD: "sensor.laadplanner_benodigde_energie",
     CONF_AUTO_ZON: "sensor.laadplanner_laadvermogen_zon",
+    # Legionellaplanning, toegevoegd op 2026-12-22.
+    CONF_WEER: "weather.open_meteo",
 }
+
+# Zonvoorspelling (Solcast, detailedForecast per halfuur), net als in de
+# Laadplanner. Wat bestaat, wordt gelezen.
+SOLCAST_ENTITEITEN = [
+    "sensor.solcast_pv_forecast_forecast_today",
+    "sensor.solcast_pv_forecast_forecast_tomorrow",
+    *(f"sensor.solcast_pv_forecast_forecast_day_{dag}" for dag in range(3, 8)),
+]
 
 # Versie van de config entry. Per minor version de rollen die erbij kwamen (de
 # migratie vult ze met de standaard als die bestaat) en die vervielen.
-MINOR_VERSIE = 5
+MINOR_VERSIE = 6
 NIEUWE_ROLLEN: dict[int, list[str]] = {
     2: [CONF_DRIEWEGKLEP, CONF_VENTILATOR_1, CONF_VENTILATOR_2],
     4: [CONF_NETVERMOGEN, CONF_LAADPLANNER, CONF_LAADSTAND, CONF_LAADDOEL],
     5: [CONF_AUTO_BENODIGD, CONF_AUTO_ZON],
+    6: [CONF_WEER],
 }
 VERVALLEN_ROLLEN: dict[int, list[str]] = {
     3: [CONF_DAUWPUNT],
@@ -160,6 +174,7 @@ MELDING_SOORTEN = {
     "gestart": ("Run gestart", "De boiler gaat omhoog voor een legionellarun."),
     "klaar": ("Run klaar of gestopt", "De run is voorbij en de boiler staat weer op de normale temperatuur."),
     "mislukt": ("Doel niet gehaald", "De boiler haalde de temperatuur van de run niet."),
+    "overbodig": ("Run niet nodig", "De zonnebuffer haalde de runtemperatuur; de geplande run vervalt."),
 }
 CONF_NORMALE_TEMPERATUUR = "normale_temperatuur"
 STANDAARD_NORMALE_TEMPERATUUR = 50
