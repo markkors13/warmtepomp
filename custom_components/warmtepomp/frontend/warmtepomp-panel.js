@@ -300,6 +300,49 @@ const balkSoort = (status) => {
   return !detail || DRAAIT.has(detail) ? soort : `${soort}_uit`;
 };
 
+// Verwarmingsruns per dag: vandaag en de dagen ervoor. De recorder van HA
+// bewaart de statusgeschiedenis standaard 10 dagen; verder terug kan niet.
+const RUN_DAGEN = 10;
+// Een korte onderbreking van de verbinding knipt een run niet in tweeën.
+const RUN_GAT_MS = 10 * 60_000;
+// Na warm water schakelt de compressor vaak nog een minuut of vier terug naar
+// verwarmen en stopt dan. Zo'n staartje is geen run.
+const RUN_STAART_MS = 6 * 60_000;
+
+// Verwarmingsruns uit de statusgeschiedenis ({ t, s }, oplopend): stukken
+// waarin de compressor aaneengesloten draait voor verwarming. Ontdooien hoort
+// bij de run; warm water beëindigt hem. Een run die al liep bij het eerste
+// punt valt weg (begin onbekend). `eind` is null als de run nu nog loopt.
+function verwarmingsruns(punten, nu) {
+  const runs = [];
+  let begin = null;
+  let vorige = null;
+  let naWater = false;
+  punten.forEach((p, i) => {
+    const eind = punten[i + 1]?.t ?? nu;
+    const weg = p.s === "unavailable" || p.s === "unknown";
+    if (weg && eind - p.t < RUN_GAT_MS) return;
+    const soort = weg ? null : balkSoort(p.s);
+    const loopt = soort === "verwarmen" || (soort === "ontdooien" && vorige === "verwarmen");
+    if (loopt && vorige !== "verwarmen") {
+      begin = vorige === null ? null : p.t;
+      naWater = vorige === "warm_water";
+    }
+    if (!loopt && vorige === "verwarmen" && begin !== null && !(naWater && p.t - begin < RUN_STAART_MS)) {
+      runs.push({ begin, eind: p.t });
+    }
+    // Na een lang gat is het begin van een lopende run ook onbekend.
+    vorige = loopt ? "verwarmen" : soort;
+  });
+  if (vorige === "verwarmen" && begin !== null) runs.push({ begin, eind: null });
+  return runs;
+}
+
+const duurTekst = (duur) => {
+  const min = Math.round(duur / 60_000);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} u ${String(min % 60).padStart(2, "0")} min`;
+};
+
 const esc = (tekst) =>
   String(tekst ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -672,7 +715,7 @@ const SCROLL_RUST_MS = 400;
 // het paneel bij elk bezoek opnieuw aan. Zo staat alles er meteen en wordt
 // alleen ververst wat verouderd is.
 const GEHEUGEN = {};
-const BEWAARD = ["_data", "_historie", "_verbruik", "_graaddag", "_integraal", "_integraalGeladen", "_verwachting", "_regelingLog", "_regelingRegels"];
+const BEWAARD = ["_data", "_historie", "_verbruik", "_graaddag", "_runs", "_integraal", "_integraalGeladen", "_verwachting", "_regelingLog", "_regelingRegels"];
 
 const foutTekst = (err) =>
   err?.message || err?.error?.message || (typeof err === "object" ? JSON.stringify(err) : String(err));
@@ -1040,7 +1083,7 @@ class WarmtepompPanel extends HTMLElement {
     const begin = new Date();
     begin.setHours(0, 0, 0, 0);
     begin.setDate(begin.getDate() - 13);
-    await Promise.all([this._laadVerbruik(begin), this._laadGraaddag(begin), this._laadCop()]);
+    await Promise.all([this._laadVerbruik(begin), this._laadGraaddag(begin), this._laadCop(), this._laadRuns()]);
     this._statistiekBezig = false;
     this._historieBezig = false;
     this._achtergrondRender();
@@ -1059,6 +1102,56 @@ class WarmtepompPanel extends HTMLElement {
         types: ["change"],
       });
       this._verbruik = { begin: begin.getTime(), reeksen: ruw || {} };
+    } catch (err) {
+      if (!verbindingWeg(err)) this._historieFout = foutTekst(err);
+    }
+  }
+
+  // Verwarmingsruns (statusgeschiedenis) en de gemiddelde buitentemperatuur per
+  // dag (langetermijnstatistieken; vandaag tot en met het laatste hele uur).
+  async _laadRuns() {
+    const status = this._extern("status");
+    const buiten = this._extern("buiten");
+    if (!status) return;
+    const nu = Date.now();
+    const begin = new Date(nu);
+    begin.setHours(0, 0, 0, 0);
+    begin.setDate(begin.getDate() - (RUN_DAGEN - 1));
+    // Een dag eerder, zodat van een run rond middernacht het begin bekend is.
+    const van = new Date(begin);
+    van.setDate(van.getDate() - 1);
+    try {
+      const [historie, statistiek] = await Promise.all([
+        this._hass.callWS({
+          type: "history/history_during_period",
+          start_time: van.toISOString(),
+          end_time: new Date(nu).toISOString(),
+          entity_ids: [status],
+          minimal_response: true,
+          no_attributes: true,
+          significant_changes_only: false,
+        }),
+        buiten
+          ? this._hass.callWS({
+              type: "recorder/statistics_during_period",
+              start_time: begin.toISOString(),
+              statistic_ids: [buiten],
+              period: "day",
+              types: ["mean"],
+            })
+          : {},
+      ]);
+      const punten = (historie?.[status] || [])
+        .map((rij) => ({ t: ms(rij.lu ?? rij.lc ?? rij.last_updated ?? rij.last_changed), s: rij.s ?? rij.state }))
+        .filter((p) => Number.isFinite(p.t));
+      this._runs = {
+        begin: begin.getTime(),
+        nu,
+        runs: verwarmingsruns(punten, nu),
+        buiten: (statistiek?.[buiten] || [])
+          .map((rij) => ({ start: ms(rij.start), v: getal(rij.mean) }))
+          .filter((p) => Number.isFinite(p.start) && p.v !== null),
+      };
     } catch (err) {
       if (!verbindingWeg(err)) this._historieFout = foutTekst(err);
     }
@@ -1875,7 +1968,17 @@ class WarmtepompPanel extends HTMLElement {
         </div>
       </section>
 
-      ${this._copKaart(B)}${this._extern("graaddag") ? `
+      ${this._extern("status") ? `<section class="kaart">
+        <h2>Verwarmingsruns en buitentemperatuur per dag</h2>
+        <div class="grafiek">${this._runsGrafiek(B)}</div>
+        <div class="legenda">
+          <span><i style="background:var(--wp-warm)"></i>gemiddelde duur van een run (min)</span>
+          <span><i style="background:var(--wp-koel)"></i>gemiddelde buitentemperatuur (°C)</span>
+        </div>
+        <p class="sub">Een run telt mee op de dag waarop hij begon. Warm water telt niet mee, het korte naverwarmen erna ook niet. Vandaag (lichter) is tot nu toe; een run die nog loopt telt pas mee als hij klaar is, tenzij het de enige is.</p>
+      </section>
+
+      ` : ""}${this._copKaart(B)}${this._extern("graaddag") ? `
 
       <section class="kaart">
         <h2>Verwarming kWh per graaddag</h2>
@@ -2008,6 +2111,78 @@ class WarmtepompPanel extends HTMLElement {
       return {
         html: `<div class="kopregel">${esc(this._tijd(dag.getTime(), { weekday: "short", day: "numeric", month: "short" }))}</div>
           ${v === undefined ? '<div class="bron">geen waarde (te warm of geen gegevens)</div>' : `<div class="waarde"><i style="background:var(--wp-warm)"></i>verwarming<b>${fmt(v, 2)} kWh per graaddag</b></div>`}`,
+        boven: m.t,
+      };
+    });
+  }
+
+  // Twee staven per dag, elk op een eigen schaal met dezelfde nullijn:
+  // gemiddelde duur van een verwarmingsrun en gemiddelde buitentemperatuur.
+  _runsGrafiek(breedte) {
+    const r = this._runs;
+    if (!r) return `<p class="sub">${this._statistiekBezig ? "Laden…" : "Geen statusgeschiedenis."}</p>`;
+    const sleutel = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: this._tz });
+    const buiten = new Map(r.buiten.map((p) => [sleutel(p.start), p.v]));
+    const perDag = new Map();
+    for (const run of r.runs) {
+      const dag = sleutel(run.begin);
+      if (!perDag.has(dag)) perDag.set(dag, []);
+      perDag.get(dag).push(run);
+    }
+    const lijst = Array.from({ length: RUN_DAGEN }, (_, i) => {
+      const dag = new Date(r.begin);
+      dag.setDate(dag.getDate() + i);
+      const runs = perDag.get(sleutel(dag.getTime())) || [];
+      const klaar = runs.filter((run) => run.eind !== null).map((run) => run.eind - run.begin);
+      const open = runs.find((run) => run.eind === null);
+      const lopend = open ? r.nu - open.begin : null;
+      const duur = klaar.length ? klaar.reduce((a, b) => a + b, 0) / klaar.length : lopend;
+      return { start: dag.getTime(), aantal: klaar.length, lopend, duur, buiten: buiten.get(sleutel(dag.getTime())) ?? null, vandaag: i === RUN_DAGEN - 1 };
+    });
+    if (lijst.every((d) => d.duur === null && d.buiten === null)) return '<p class="sub">Geen gegevens in deze periode.</p>';
+    const W = Math.max(280, Math.round(breedte));
+    const H = 190;
+    const m = { l: 8, r: 8, t: 18, b: 22 };
+    const temps = lijst.map((d) => d.buiten).filter((v) => v !== null);
+    const koudst = Math.min(0, ...temps);
+    // Bij vorst zakt de nullijn, hooguit tot halverwege.
+    const maxTemp = Math.max(5, -koudst, ...temps);
+    const maxDuur = Math.max(10 * 60_000, ...lijst.map((d) => d.duur ?? 0));
+    const onder = H - m.b - (koudst < 0 ? 14 : 0);
+    const nul = m.t + (onder - m.t) * (maxTemp / (maxTemp - koudst));
+    const kolom = (W - m.l - m.r) / RUN_DAGEN;
+    const balk = Math.max(6, Math.min(24, kolom * 0.36));
+    const breed = W >= 420;
+    const delen = [];
+    lijst.forEach((d, i) => {
+      const midden = m.l + (i + 0.5) * kolom;
+      const dekking = d.vandaag ? ";opacity:.6" : "";
+      if (d.duur !== null) {
+        const hh = Math.max(1, (d.duur / maxDuur) * (nul - m.t));
+        delen.push(`<rect x="${midden - balk - 1}" y="${nul - hh}" width="${balk}" height="${hh}" style="fill:var(--wp-warm)${dekking}"/>`);
+        delen.push(`<text x="${midden - balk / 2 - 1}" y="${nul - hh - 4}" class="as as-m">${fmt(d.duur / 60_000)}</text>`);
+      }
+      if (d.buiten !== null) {
+        const hh = Math.max(1, (Math.abs(d.buiten) / maxTemp) * (nul - m.t));
+        const vorst = d.buiten < 0;
+        delen.push(`<rect x="${midden + 1}" y="${vorst ? nul : nul - hh}" width="${balk}" height="${hh}" style="fill:var(--wp-koel)${dekking}"/>`);
+        delen.push(`<text x="${midden + balk / 2 + 1}" y="${vorst ? nul + hh + 11 : nul - hh - 4}" class="as as-m">${fmt(d.buiten, breed ? 1 : 0)}°</text>`);
+      }
+      const naam = d.vandaag ? (breed ? "vandaag" : "nu") : new Date(d.start).toLocaleString("nl-NL", { timeZone: this._tz, weekday: "short" }).slice(0, 2);
+      delen.push(`<text x="${midden}" y="${H - 6}" class="as as-m">${naam}</text>`);
+    });
+    delen.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${nul}" y2="${nul}" class="raster-lijn"/>`);
+    const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gemiddelde duur van een verwarmingsrun en gemiddelde buitentemperatuur, per dag">${delen.join("")}</svg>`;
+    return this._tipVak("runs", W, svg, (x) => {
+      const d = lijst[Math.floor((x - m.l) / kolom)];
+      if (!d) return null;
+      const uitleg = d.aantal ? `${d.aantal} ${d.aantal === 1 ? "run" : "runs"}` : d.lopend === null ? "geen run begonnen" : "";
+      const loopt = d.lopend === null ? "" : `loopt nu: ${duurTekst(d.lopend)}`;
+      return {
+        html: `<div class="kopregel">${esc(this._tijd(d.start, { weekday: "short", day: "numeric", month: "short" }))}${d.vandaag ? " (tot nu)" : ""}</div>
+          <div class="waarde"><i style="background:var(--wp-warm)"></i>gemiddelde run<b>${d.duur === null ? "–" : duurTekst(d.duur)}</b></div>
+          <div class="bron">${[uitleg, loopt].filter(Boolean).join(" · ")}</div>
+          <div class="waarde"><i style="background:var(--wp-koel)"></i>buiten gemiddeld<b>${graden(d.buiten)}</b></div>`,
         boven: m.t,
       };
     });

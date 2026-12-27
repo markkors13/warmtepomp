@@ -14,8 +14,10 @@ dezelfde stijl als de Laadplanner. Vervangt het Lovelace-dashboard
   zijn gekleurd. Op een smal scherm staat het schema rechtop. Daaronder de
   ruimteregeling en de volgende legionellarun.
 - **Grafieken**: temperaturen, boiler, aanvoer/retour, vermogen, statusbalk
-  (12 uur tot een week), het verbruik per dag over 14 dagen en de COP per
-  dag, week of maand.
+  (12 uur tot een week), het verbruik per dag over 14 dagen, de gemiddelde
+  duur van een verwarmingsrun naast de gemiddelde buitentemperatuur per dag
+  (10 dagen, zo lang bewaart de recorder de status) en de COP per dag, week
+  of maand.
 - **Instellingen**: de legionellaplanning (interval, venster, duur en
   runtemperatuur) met de geplande run en waarom die gekozen is; daaronder de
   huidige instellingen van de warmtepomp.
