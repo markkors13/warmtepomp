@@ -2720,7 +2720,8 @@ const CSS = `
     --wp-zon: #f2a900;
     --wp-groen: var(--success-color, #2fb46e);
     /* Donkerder groen: witte tekst erop haalt een contrast van 4,5:1. */
-    --wp-groen-vol: color-mix(in srgb, var(--wp-groen) 78%, #000);
+    --wp-groen-vol: var(--paneel-knop-kleur, color-mix(in srgb, var(--wp-groen) 78%, #000));
+    --wp-op-groen: var(--paneel-knop-tekst, #fff);
     --wp-link: color-mix(in srgb, var(--primary-color) 60%, var(--primary-text-color));
     --wp-rand: var(--divider-color, rgba(127,127,127,.25));
     --wp-kaart: var(--card-background-color, var(--ha-card-background, #fff));
@@ -2761,7 +2762,7 @@ const CSS = `
     background: var(--wp-kaart); color: var(--primary-text-color);
     font: inherit; font-size: 14px; cursor: pointer; padding: 0 6px;
   }
-  .tabs button.actief { background: var(--wp-groen-vol); border-color: var(--wp-groen-vol); color: #fff; font-weight: 500; }
+  .tabs button.actief { background: var(--wp-groen-vol); border-color: var(--wp-groen-vol); color: var(--wp-op-groen); font-weight: 500; }
   main {
     max-width: 960px; margin: 0 auto;
     padding: 12px 12px calc(24px + env(safe-area-inset-bottom));
@@ -2820,7 +2821,7 @@ const CSS = `
   .knop, .schakelaar, .segment button, .link, .dagen button { -webkit-tap-highlight-color: transparent; }
   .knop {
     min-height: 44px; padding: 0 18px; border-radius: 22px; border: none;
-    background: var(--wp-groen-vol); color: #fff; font: inherit; font-weight: 500; cursor: pointer;
+    background: var(--wp-groen-vol); color: var(--wp-op-groen); font: inherit; font-weight: 500; cursor: pointer;
   }
   .knop.licht { background: transparent; color: color-mix(in srgb, var(--wp-groen) 60%, var(--primary-text-color)); border: 1px solid var(--wp-groen); }
   .legionella-kaart .knop.licht { color: color-mix(in srgb, var(--wp-legionella) 60%, var(--primary-text-color)); border-color: var(--wp-legionella); }
@@ -2913,13 +2914,13 @@ const CSS = `
   .kop-rij { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
   .kop-rij h2 { margin: 0; }
   .segment button { min-height: 40px; border: none; background: transparent; color: var(--primary-text-color); font: inherit; font-size: 14px; cursor: pointer; padding: 0 4px; }
-  .segment button.actief { background: var(--wp-groen-vol); color: #fff; }
+  .segment button.actief { background: var(--wp-groen-vol); color: var(--wp-op-groen); }
   .dagen { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
   .dagen button {
     min-height: 40px; padding: 0; border-radius: 20px; border: 1px solid var(--wp-rand);
     background: transparent; color: var(--primary-text-color); font: inherit; font-size: 14px; cursor: pointer;
   }
-  .dagen button.actief { background: var(--wp-groen-vol); border-color: var(--wp-groen-vol); color: #fff; }
+  .dagen button.actief { background: var(--wp-groen-vol); border-color: var(--wp-groen-vol); color: var(--wp-op-groen); }
   .dagen button:disabled { opacity: .5; }
 
   .cijfers { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 16px; margin: 12px 0 4px; }
