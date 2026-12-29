@@ -7,9 +7,6 @@
  * (`warmtepomp/data`); grafieken uit de geschiedenis en statistieken van HA.
  */
 
-// Zelfde ?v= als dit bestand, zodat een update ook de achtergrond ververst.
-const ACHTERGROND = import(`./achtergrond.js${new URL(import.meta.url).search}`);
-
 const EIGEN = {
   lopend: "binary_sensor.warmtepomp_legionellarun",
   // Zonnebuffer: boiler extra warm op zonnestroom die over is.
@@ -357,8 +354,34 @@ const getal = (waarde) => {
 const fmt = (waarde, decimalen = 0) => {
   const n = getal(waarde);
   if (n === null) return "–";
-  return n.toLocaleString("nl-NL", { minimumFractionDigits: decimalen, maximumFractionDigits: decimalen });
+  const tekst = n.toLocaleString("nl-NL", { minimumFractionDigits: decimalen, maximumFractionDigits: decimalen });
+  // Afgerond op nul: geen minteken ("-0,0").
+  return /^-[0,]+$/.test(tekst) ? tekst.slice(1) : tekst;
 };
+
+// Y-as van een grafiek: ronde stappen vanaf 0, een getal bij elke rasterlijn en
+// de eenheid erboven. In elk paneel hetzelfde.
+const asStap = (bereik, lijnen = 4) => {
+  const macht = 10 ** Math.floor(Math.log10(bereik / lijnen));
+  return [1, 2, 5, 10].map((f) => f * macht).find((s) => bereik / s <= lijnen + 1e-9);
+};
+const asSchaal = (max) => {
+  const stap = asStap(max);
+  const aantal = Math.max(1, Math.ceil(max / stap - 1e-9));
+  return { stap, aantal, boven: aantal * stap };
+};
+const asTekst = (v, stap) => fmt(v, Math.max(0, -Math.floor(Math.log10(stap) + 1e-9)));
+const yAs = ({ stap, aantal }, y, W, m, eenheid) => {
+  const delen = [];
+  for (let i = 0; i <= aantal; i++) {
+    const yy = y(i * stap);
+    delen.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${yy}" y2="${yy}" class="${i ? "raster-lijn" : "nul-lijn"}"/>`);
+    delen.push(`<text x="${m.l - 5}" y="${yy + 4}" class="as as-l">${asTekst(i * stap, stap)}</text>`);
+  }
+  delen.push(`<text x="${m.l - 5}" y="${m.t - 10}" class="as as-l">${eenheid}</text>`);
+  return delen.join("");
+};
+
 // Vermogen in W: onder 1000 W in watt, daarboven in kW.
 const vermogenTekst = (w, decimalen = 2) =>
   w === null || w === undefined || !Number.isFinite(Number(w))
@@ -757,7 +780,6 @@ class WarmtepompPanel extends HTMLElement {
   set hass(hass) {
     const eerste = !this._hass;
     this._hass = hass;
-    this._achtergrond?.zetDonker(Boolean(hass.themes?.darkMode));
     if (this._menu) this._menu.hass = hass;
     if (eerste) {
       this._bouw();
@@ -825,10 +847,6 @@ class WarmtepompPanel extends HTMLElement {
     this._main = root.querySelector("main");
     this._scroll = root.querySelector(".scroll");
     this._tabs = root.querySelector(".tabs");
-    ACHTERGROND.then(({ Achtergrond }) => {
-      this._achtergrond = new Achtergrond(this);
-      this._achtergrond.zetDonker(Boolean(this._hass.themes?.darkMode));
-    }).catch((fout) => console.warn("Achtergrond niet geladen", fout));
     if (customElements.get("ha-menu-button")) {
       this._menu = document.createElement("ha-menu-button");
       this._menu.hass = this._hass;
@@ -837,6 +855,8 @@ class WarmtepompPanel extends HTMLElement {
       root.querySelector(".menu").appendChild(this._menu);
     }
     root.addEventListener("click", (ev) => this._klik(ev));
+    // Zonder luisteraar op touchstart toont Safari (iOS) geen :active.
+    root.addEventListener("touchstart", () => {}, { passive: true });
     root.addEventListener("change", (ev) => this._wijziging(ev));
     root.addEventListener("input", (ev) => this._invoer(ev));
     this._scroll.addEventListener("scroll", () => (this._gescrold = Date.now()), { passive: true });
@@ -1980,8 +2000,8 @@ class WarmtepompPanel extends HTMLElement {
         <h2>Verwarmingsruns en buitentemperatuur per dag</h2>
         <div class="grafiek">${this._runsGrafiek(B)}</div>
         <div class="legenda">
-          <span><i style="background:var(--wp-warm)"></i>gemiddelde duur van een run (min)</span>
-          <span><i style="background:var(--wp-koel)"></i>gemiddelde buitentemperatuur (°C)</span>
+          <span><i style="background:var(--wp-warm)"></i>gemiddelde duur van een run (links)</span>
+          <span><i style="background:var(--wp-koel)"></i>gemiddelde buitentemperatuur (rechts)</span>
         </div>
         <p class="sub">Een run telt mee op de dag waarop hij begon. Warm water telt niet mee, het korte naverwarmen erna ook niet. Vandaag (lichter) is tot nu toe; een run die nog loopt telt pas mee als hij klaar is, tenzij het de enige is.</p>
       </section>
@@ -2019,10 +2039,10 @@ class WarmtepompPanel extends HTMLElement {
     if (!lijst.length) return '<p class="sub">Nog geen gegevens. De tellers lopen sinds versie 0.2.0; na het eerste uur verschijnt hier de eerste staaf.</p>';
     const W = Math.max(280, Math.round(breedte));
     const H = 190;
-    const m = { l: 28, r: 8, t: 18, b: 22 };
+    const m = { l: 36, r: 8, t: 20, b: 22 };
     const waarden = lijst.flatMap((p) => Object.values(p.cop)).filter((v) => v !== null);
-    const max = Math.max(1, Math.ceil(Math.max(...waarden)));
-    const y = (v) => H - m.b - (Math.max(0, v) / max) * (H - m.t - m.b);
+    const as = asSchaal(Math.max(1, ...waarden));
+    const y = (v) => H - m.b - (Math.max(0, v) / as.boven) * (H - m.t - m.b);
     const kolom = (W - m.l - m.r) / lijst.length;
     const balk = Math.max(2, Math.min(18, (kolom * 0.7) / 2));
     const periode = this._copPeriode;
@@ -2032,11 +2052,7 @@ class WarmtepompPanel extends HTMLElement {
       if (periode === "week") return `${d.getDate()}/${d.getMonth() + 1}`;
       return d.toLocaleString("nl-NL", { timeZone: this._tz, day: "numeric" });
     };
-    const delen = [];
-    for (let v = 0; v <= max; v += max > 6 ? 2 : 1) {
-      delen.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${y(v)}" y2="${y(v)}" class="raster-lijn"/>`);
-      delen.push(`<text x="${m.l - 5}" y="${y(v) + 4}" class="as as-l">${v}</text>`);
-    }
+    const delen = [yAs(as, y, W, m, "COP")];
     const elke = Math.max(1, Math.ceil(36 / kolom));
     lijst.forEach((p, i) => {
       const midden = m.l + (i + 0.5) * kolom;
@@ -2082,8 +2098,8 @@ class WarmtepompPanel extends HTMLElement {
     if (!lijst.length) return '<p class="sub">Nog geen graaddagwaarden.</p>';
     const W = Math.max(280, Math.round(breedte));
     const H = 170;
-    const m = { l: 8, r: 8, t: 18, b: 22 };
-    const max = Math.max(0.5, ...lijst.map((p) => p.v));
+    const m = { l: 36, r: 8, t: 20, b: 22 };
+    const as = asSchaal(Math.max(0.5, ...lijst.map((p) => p.v)));
     // Vaste kolommen voor 14 dagen, zodat lege dagen zichtbaar blijven.
     const begin = this._verbruik?.begin ?? lijst[0].start;
     const dagen = 14;
@@ -2091,7 +2107,7 @@ class WarmtepompPanel extends HTMLElement {
     const balk = Math.max(6, kolom * 0.62);
     const sleutel = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: this._tz });
     const perDag = new Map(lijst.map((p) => [sleutel(p.start), p.v]));
-    const delen = [];
+    const delen = [yAs(as, (v) => H - m.b - (v / as.boven) * (H - m.t - m.b), W, m, "kWh")];
     for (let i = 0; i < dagen; i++) {
       const dag = new Date(begin);
       dag.setDate(dag.getDate() + i);
@@ -2102,7 +2118,7 @@ class WarmtepompPanel extends HTMLElement {
         delen.push(`<text x="${xx + balk / 2}" y="${H - 6}" class="as as-m">${dagNaam}</text>`);
       }
       if (v === undefined) continue;
-      const hh = Math.max(1, (v / max) * (H - m.t - m.b));
+      const hh = Math.max(1, (v / as.boven) * (H - m.t - m.b));
       const yy = H - m.b - hh;
       delen.push(`<rect x="${xx}" y="${yy}" width="${balk}" height="${hh}" style="fill:var(--wp-warm)"/>`);
       if (W >= 520 || i === dagen - 1 || i % 2 === (dagen - 1) % 2) {
@@ -2150,36 +2166,45 @@ class WarmtepompPanel extends HTMLElement {
     if (lijst.every((d) => d.duur === null && d.buiten === null)) return '<p class="sub">Geen gegevens in deze periode.</p>';
     const W = Math.max(280, Math.round(breedte));
     const H = 190;
-    const m = { l: 8, r: 8, t: 18, b: 22 };
+    const m = { l: 36, r: 36, t: 20, b: 22 };
     const temps = lijst.map((d) => d.buiten).filter((v) => v !== null);
     const koudst = Math.min(0, ...temps);
-    // Bij vorst zakt de nullijn, hooguit tot halverwege.
-    const maxTemp = Math.max(5, -koudst, ...temps);
-    const maxDuur = Math.max(10 * 60_000, ...lijst.map((d) => d.duur ?? 0));
-    const onder = H - m.b - (koudst < 0 ? 14 : 0);
-    const nul = m.t + (onder - m.t) * (maxTemp / (maxTemp - koudst));
+    // Links minuten, rechts graden; beide assen delen de rasterlijnen. Bij
+    // vorst komen er onder de nullijn stappen bij, hooguit evenveel als erboven.
+    const duurAs = asSchaal(Math.max(10, ...lijst.map((d) => (d.duur ?? 0) / 60_000)));
+    const tempStap = asStap(Math.max(5, -koudst, ...temps), duurAs.aantal);
+    const onderNul = Math.ceil(-koudst / tempStap - 1e-9);
+    const vak = (H - m.b - (onderNul ? 14 : 0) - m.t) / (duurAs.aantal + onderNul);
+    const nul = m.t + duurAs.aantal * vak;
     const kolom = (W - m.l - m.r) / RUN_DAGEN;
     const balk = Math.max(6, Math.min(24, kolom * 0.36));
     const breed = W >= 420;
     const delen = [];
+    for (let i = -onderNul; i <= duurAs.aantal; i++) {
+      const yy = nul - i * vak;
+      delen.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${yy}" y2="${yy}" class="${i ? "raster-lijn" : "nul-lijn"}"/>`);
+      if (i >= 0) delen.push(`<text x="${m.l - 5}" y="${yy + 4}" class="as as-l">${asTekst(i * duurAs.stap, duurAs.stap)}</text>`);
+      delen.push(`<text x="${W - m.r + 5}" y="${yy + 4}" class="as">${asTekst(i * tempStap, tempStap)}</text>`);
+    }
+    delen.push(`<text x="${m.l - 5}" y="${m.t - 10}" class="as as-l">min</text>`);
+    delen.push(`<text x="${W - m.r + 5}" y="${m.t - 10}" class="as">°C</text>`);
     lijst.forEach((d, i) => {
       const midden = m.l + (i + 0.5) * kolom;
       const dekking = d.vandaag ? ";opacity:.6" : "";
       if (d.duur !== null) {
-        const hh = Math.max(1, (d.duur / maxDuur) * (nul - m.t));
+        const hh = Math.max(1, (d.duur / 60_000 / duurAs.stap) * vak);
         delen.push(`<rect x="${midden - balk - 1}" y="${nul - hh}" width="${balk}" height="${hh}" style="fill:var(--wp-warm)${dekking}"/>`);
-        delen.push(`<text x="${midden - balk / 2 - 1}" y="${nul - hh - 4}" class="as as-m">${fmt(d.duur / 60_000)}</text>`);
+        if (breed) delen.push(`<text x="${midden - balk / 2 - 1}" y="${nul - hh - 4}" class="as as-m">${fmt(d.duur / 60_000)}</text>`);
       }
       if (d.buiten !== null) {
-        const hh = Math.max(1, (Math.abs(d.buiten) / maxTemp) * (nul - m.t));
+        const hh = Math.max(1, (Math.abs(d.buiten) / tempStap) * vak);
         const vorst = d.buiten < 0;
         delen.push(`<rect x="${midden + 1}" y="${vorst ? nul : nul - hh}" width="${balk}" height="${hh}" style="fill:var(--wp-koel)${dekking}"/>`);
-        delen.push(`<text x="${midden + balk / 2 + 1}" y="${vorst ? nul + hh + 11 : nul - hh - 4}" class="as as-m">${fmt(d.buiten, breed ? 1 : 0)}°</text>`);
+        if (breed) delen.push(`<text x="${midden + balk / 2 + 1}" y="${vorst ? nul + hh + 11 : nul - hh - 4}" class="as as-m">${fmt(d.buiten, 1)}°</text>`);
       }
       const naam = d.vandaag ? (breed ? "vandaag" : "nu") : new Date(d.start).toLocaleString("nl-NL", { timeZone: this._tz, weekday: "short" }).slice(0, 2);
       delen.push(`<text x="${midden}" y="${H - 6}" class="as as-m">${naam}</text>`);
     });
-    delen.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${nul}" y2="${nul}" class="raster-lijn"/>`);
     const svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gemiddelde duur van een verwarmingsrun en gemiddelde buitentemperatuur, per dag">${delen.join("")}</svg>`;
     return this._tipVak("runs", W, svg, (x) => {
       const d = lijst[Math.floor((x - m.l) / kolom)];
@@ -2211,7 +2236,7 @@ class WarmtepompPanel extends HTMLElement {
           { data: start, kleur: "var(--wp-doel)", as: "l", trap: true, streep: true, naam: "start", dec: 0 },
           { data: [{ t: h.van, v: INTEGRAAL_STOP }], kleur: "var(--secondary-text-color)", as: "l", trap: true, streep: true, naam: "stop", dec: 0 },
           { data: integraal, kleur: "var(--wp-net)", as: "l", naam: "integraal", dec: 0 },
-        ], { eenheidL: "", tipEenheid: ` ${eenheid}`, label: "Energie-integraal met start- en stopgrens van de compressor", tip: "integraal" })}</div>
+        ], { eenheidL: ` ${eenheid}`, label: "Energie-integraal met start- en stopgrens van de compressor", tip: "integraal" })}</div>
         <div class="legenda">
           <span><i style="background:var(--wp-net)"></i>integraal (${esc(eenheid)})</span>
           <span><i class="lijn streep" style="border-color:var(--wp-doel)"></i>compressor start</span>
@@ -2227,11 +2252,11 @@ class WarmtepompPanel extends HTMLElement {
     const W = Math.max(280, Math.round(breedte));
     const H = W < 500 ? 180 : 220;
     const heeftR = reeksen.some((r) => r.as === "r" && r.data.length);
-    const m = { l: 36, r: heeftR ? 36 : 12, t: 12, b: 24 };
+    const m = { l: 36, r: heeftR ? 36 : 12, t: 20, b: 24 };
     const t0 = opties.van ?? h.van;
     const t1 = opties.tot ?? h.tot;
     const xt = (t) => m.l + ((Math.max(t0, Math.min(t1, t)) - t0) / (t1 - t0)) * (W - m.l - m.r);
-    const schaal = (as) => {
+    const schaal = (as, vast) => {
       const waarden = reeksen.filter((r) => r.as === as).flatMap((r) => r.data.filter((p) => p.t >= t0 - 3_600_000).map((p) => p.v));
       let lo = opties[`min${as.toUpperCase()}`] ?? Math.min(...waarden);
       let hi = opties[`max${as.toUpperCase()}`] ?? Math.max(...waarden);
@@ -2246,11 +2271,19 @@ class WarmtepompPanel extends HTMLElement {
         lo = midden - minBereik / 2;
         hi = midden + minBereik / 2;
       }
-      const stap = (hi - lo) / 4;
-      const rond = stap >= 5 ? 5 : stap >= 2 ? 2 : stap >= 1 ? 1 : stap >= 0.5 ? 0.5 : stap >= 0.2 ? 0.2 : 0.1;
-      return { lo: Math.floor(lo / rond) * rond, hi: Math.ceil(hi / rond) * rond };
+      // Hooguit vier ronde stappen; de rechteras krijgt er evenveel als de
+      // linker, zodat ze de rasterlijnen delen.
+      const macht = 10 ** Math.floor(Math.log10((hi - lo) / 4));
+      for (const stap of [1, 2, 5, 10, 20, 50].map((f) => f * macht)) {
+        const begin = Math.floor(lo / stap + 1e-9) * stap;
+        const nodig = Math.max(1, Math.ceil((hi - begin) / stap - 1e-9));
+        const aantal = vast ?? nodig;
+        if (nodig <= Math.min(4, aantal)) return { lo: begin, hi: begin + aantal * stap, stap, aantal };
+      }
+      return null;
     };
-    const assen = { l: schaal("l"), r: heeftR ? schaal("r") : null };
+    const links = schaal("l");
+    const assen = { l: links, r: heeftR ? schaal("r", links?.aantal) : null };
     const y = (as, v) => {
       const s = assen[as];
       return m.t + (1 - (v - s.lo) / (s.hi - s.lo)) * (H - m.t - m.b);
@@ -2259,17 +2292,15 @@ class WarmtepompPanel extends HTMLElement {
     for (const as of ["l", "r"]) {
       const s = assen[as];
       if (!s) continue;
-      for (let i = 0; i <= 4; i++) {
-        const v = s.lo + ((s.hi - s.lo) * i) / 4;
+      const plek = as === "l" ? `x="${m.l - 5}" class="as as-l"` : `x="${W - m.r + 5}" class="as"`;
+      for (let i = 0; i <= s.aantal; i++) {
+        const v = s.lo + s.stap * i;
         const yy = y(as, v);
-        if (as === "l") delen.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${yy}" y2="${yy}" class="raster-lijn"/>`);
-        if (i % 2 === 0) {
-          const tekst = `${fmt(v, s.hi - s.lo < 4 ? 1 : 0)}${opties[`eenheid${as.toUpperCase()}`] ?? ""}`;
-          delen.push(as === "l"
-            ? `<text x="${m.l - 5}" y="${yy + 4}" class="as as-l">${tekst}</text>`
-            : `<text x="${W - m.r + 5}" y="${yy + 4}" class="as">${tekst}</text>`);
-        }
+        if (as === "l") delen.push(`<line x1="${m.l}" x2="${W - m.r}" y1="${yy}" y2="${yy}" class="${Math.abs(v) < 1e-9 ? "nul-lijn" : "raster-lijn"}"/>`);
+        delen.push(`<text ${plek} y="${yy + 4}">${asTekst(v, s.stap)}</text>`);
       }
+      const eenheid = (opties[`eenheid${as.toUpperCase()}`] ?? "").trim();
+      delen.push(`<text ${plek} y="${m.t - 10}">${esc(eenheid === "°" ? "°C" : eenheid)}</text>`);
     }
     // Meer metingen dan pixels: per kolom van DUN_PX pixels alleen het laagste
     // en hoogste punt (in tijdvolgorde), zodat pieken en dalen blijven. Trappen niet:
@@ -2524,13 +2555,13 @@ class WarmtepompPanel extends HTMLElement {
     if (!lijst.length) return '<p class="sub">Geen verbruiksstatistieken.</p>';
     const W = Math.max(280, Math.round(breedte));
     const H = 170;
-    const m = { l: 8, r: 8, t: 18, b: 22 };
+    const m = { l: 36, r: 8, t: 20, b: 22 };
     const totaal = (dag) => soorten.reduce((som, [rol]) => som + (dag.waarden[rol] || 0), 0);
-    const max = Math.max(1, ...lijst.map(totaal));
+    const as = asSchaal(Math.max(1, ...lijst.map(totaal)));
     const kolom = (W - m.l - m.r) / lijst.length;
     const balk = Math.max(6, kolom * 0.62);
-    const hoogte = (k) => (k / max) * (H - m.t - m.b);
-    const delen = [];
+    const hoogte = (k) => (k / as.boven) * (H - m.t - m.b);
+    const delen = [yAs(as, (k) => H - m.b - hoogte(k), W, m, "kWh")];
     lijst.forEach((dag, i) => {
       const xx = m.l + i * kolom + (kolom - balk) / 2;
       let basis = H - m.b;
@@ -2688,6 +2719,9 @@ const CSS = `
     --wp-legionella: #e8543a;
     --wp-zon: #f2a900;
     --wp-groen: var(--success-color, #2fb46e);
+    /* Donkerder groen: witte tekst erop haalt een contrast van 4,5:1. */
+    --wp-groen-vol: color-mix(in srgb, var(--wp-groen) 78%, #000);
+    --wp-link: color-mix(in srgb, var(--primary-color) 60%, var(--primary-text-color));
     --wp-rand: var(--divider-color, rgba(127,127,127,.25));
     --wp-kaart: var(--card-background-color, var(--ha-card-background, #fff));
     display: flex;
@@ -2700,8 +2734,10 @@ const CSS = `
     color: var(--primary-text-color);
     font-family: var(--paper-font-body1_-_font-family, Roboto, system-ui, sans-serif);
     -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
   }
   * { box-sizing: border-box; }
+  button:active:not(:disabled) { opacity: .6; }
   .kop {
     flex: none;
     display: flex; align-items: center; gap: 4px;
@@ -2725,11 +2761,12 @@ const CSS = `
     background: var(--wp-kaart); color: var(--primary-text-color);
     font: inherit; font-size: 14px; cursor: pointer; padding: 0 6px;
   }
-  .tabs button.actief { background: var(--wp-groen); border-color: var(--wp-groen); color: #fff; font-weight: 500; }
+  .tabs button.actief { background: var(--wp-groen-vol); border-color: var(--wp-groen-vol); color: #fff; font-weight: 500; }
   main {
     max-width: 960px; margin: 0 auto;
     padding: 12px 12px calc(24px + env(safe-area-inset-bottom));
     display: grid; gap: 12px;
+    grid-template-columns: minmax(0, 1fr);
   }
   h2 { font-size: 16px; font-weight: 500; margin: 0 0 8px; }
   .tussenkop { margin: 12px 4px 0; color: var(--secondary-text-color); font-size: 14px; text-transform: uppercase; letter-spacing: .04em; }
@@ -2766,9 +2803,9 @@ const CSS = `
     display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px;
     background: color-mix(in srgb, var(--secondary-text-color) 15%, transparent); color: var(--secondary-text-color);
   }
-  .chip.goed { background: color-mix(in srgb, var(--wp-groen) 18%, transparent); color: var(--wp-groen); }
+  .chip.goed { background: color-mix(in srgb, var(--wp-groen) 18%, transparent); color: color-mix(in srgb, var(--wp-groen) 60%, var(--primary-text-color)); }
   .chip.waarschuwing { background: color-mix(in srgb, var(--warning-color, #e6a100) 20%, transparent); color: var(--warning-color, #b07800); }
-  .chip.legionella { background: color-mix(in srgb, var(--wp-legionella) 18%, transparent); color: var(--wp-legionella); }
+  .chip.legionella { background: color-mix(in srgb, var(--wp-legionella) 18%, transparent); color: color-mix(in srgb, var(--wp-legionella) 60%, var(--primary-text-color)); }
   .chip.zon { background: color-mix(in srgb, var(--wp-zon) 20%, transparent); color: color-mix(in srgb, var(--wp-zon) 75%, var(--primary-text-color)); }
   .zon-kaart { border-color: var(--wp-zon); }
   .stip { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
@@ -2783,14 +2820,14 @@ const CSS = `
   .knop, .schakelaar, .segment button, .link, .dagen button { -webkit-tap-highlight-color: transparent; }
   .knop {
     min-height: 44px; padding: 0 18px; border-radius: 22px; border: none;
-    background: var(--wp-groen); color: #fff; font: inherit; font-weight: 500; cursor: pointer;
+    background: var(--wp-groen-vol); color: #fff; font: inherit; font-weight: 500; cursor: pointer;
   }
-  .knop.licht { background: transparent; color: var(--wp-groen); border: 1px solid var(--wp-groen); }
-  .legionella-kaart .knop.licht { color: var(--wp-legionella); border-color: var(--wp-legionella); }
+  .knop.licht { background: transparent; color: color-mix(in srgb, var(--wp-groen) 60%, var(--primary-text-color)); border: 1px solid var(--wp-groen); }
+  .legionella-kaart .knop.licht { color: color-mix(in srgb, var(--wp-legionella) 60%, var(--primary-text-color)); border-color: var(--wp-legionella); }
   .knop:disabled, .schakelaar:disabled { opacity: .5; cursor: default; }
   .knoppen { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   .knoppen:empty { display: none; }
-  .link { background: none; border: none; color: var(--primary-color); font: inherit; text-decoration: underline; cursor: pointer; }
+  .link { background: none; border: none; color: var(--wp-link); font: inherit; text-decoration: underline; cursor: pointer; }
 
   .vinklijst { display: grid; gap: 4px; margin-top: 12px; }
   .vink {
@@ -2841,6 +2878,7 @@ const CSS = `
   .tip-punt { position: absolute; width: 8px; height: 8px; margin: -5px 0 0 -5px; border-radius: 50%; border: 1px solid var(--wp-kaart); pointer-events: none; }
   .grafiek svg { display: block; }
   .raster-lijn { stroke: var(--wp-rand); stroke-width: 1; }
+  .nul-lijn { stroke: var(--secondary-text-color); stroke-width: 1; opacity: .6; }
   .as { font-size: 11px; fill: var(--secondary-text-color); }
   .as-l { text-anchor: end; }
   .as-m { text-anchor: middle; }
@@ -2875,13 +2913,13 @@ const CSS = `
   .kop-rij { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
   .kop-rij h2 { margin: 0; }
   .segment button { min-height: 40px; border: none; background: transparent; color: var(--primary-text-color); font: inherit; font-size: 14px; cursor: pointer; padding: 0 4px; }
-  .segment button.actief { background: var(--wp-groen); color: #fff; }
+  .segment button.actief { background: var(--wp-groen-vol); color: #fff; }
   .dagen { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
   .dagen button {
     min-height: 40px; padding: 0; border-radius: 20px; border: 1px solid var(--wp-rand);
     background: transparent; color: var(--primary-text-color); font: inherit; font-size: 14px; cursor: pointer;
   }
-  .dagen button.actief { background: var(--wp-groen); border-color: var(--wp-groen); color: #fff; }
+  .dagen button.actief { background: var(--wp-groen-vol); border-color: var(--wp-groen-vol); color: #fff; }
   .dagen button:disabled { opacity: .5; }
 
   .cijfers { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 16px; margin: 12px 0 4px; }
