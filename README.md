@@ -132,8 +132,10 @@ Entiteiten:
 - `sensor.warmtepomp_volgende_legionellarun`: start van de geplande run, met
   de verwachte stroom, zon en buitentemperatuur als attributen.
 
-Meldingen gaan naar de notify-dienst uit de opties (standaard de enige
-Companion-app), of anders als melding in Home Assistant.
+Welke telefoon welke melding krijgt, kies je in
+[Configuratie](https://github.com/markkors13/configuratie) (vanaf 0.2.0). Zonder die
+integratie, of als geen telefoon de melding krijgt, verschijnt hij in Home
+Assistant.
 
 ## Zonnebuffer
 

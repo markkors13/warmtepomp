@@ -770,8 +770,6 @@ class WarmtepompPanel extends HTMLElement {
     this._historieFout = null;
     this._verbruik = null;
     this._bezig = new Set();
-    // Pushmeldingen per telefoon (alleen geladen op Instellingen).
-    this._meldingen = null;
     this._integraal = [];
   }
 
@@ -899,7 +897,6 @@ class WarmtepompPanel extends HTMLElement {
       }
       this._fout = foutTekst(err);
     }
-    if (this._tab === "instellingen") await this._laadMeldingen();
     if (this._tab === "grafieken") this._laadHistorie();
     if (this._tab === "status") this._laadRegeling();
     if (this._data && !this._integraalGeladen) await this._laadIntegraal();
@@ -1362,7 +1359,6 @@ class WarmtepompPanel extends HTMLElement {
       case "tab":
         this._tab = waarde;
         history.replaceState(null, "", `#${waarde}`);
-        if (waarde === "instellingen") this._laadMeldingen().then(() => this._render());
         if (waarde === "grafieken") this._laadHistorie();
         if (waarde === "status") this._laadRegeling();
         this._render();
@@ -1391,13 +1387,8 @@ class WarmtepompPanel extends HTMLElement {
       case "vernieuw":
         this._laad();
         break;
-      case "melding-aan":
-        this._meldingWijzigen(doel.dataset.dienst, (t) => ({ aan: !t.aan }));
-        break;
-      case "melding-soort":
-        this._meldingWijzigen(doel.dataset.dienst, (t) => ({
-          soorten: t.soorten.includes(waarde) ? t.soorten.filter((s) => s !== waarde) : [...t.soorten, waarde],
-        }));
+      case "meldingen":
+        this._navigeer("/configuratie#meldingen");
         break;
     }
   }
@@ -2599,63 +2590,20 @@ class WarmtepompPanel extends HTMLElement {
 
   // -- meldingen --------------------------------------------------------------
 
-  async _laadMeldingen() {
-    try {
-      this._meldingen = await this._hass.callWS({ type: "warmtepomp/meldingen" });
-    } catch (err) {
-      if (!verbindingWeg(err)) this._meldingen = { fout: foutTekst(err) };
-    }
-  }
-
-  async _meldingWijzigen(dienst, wijziging) {
-    const toestel = this._meldingen?.toestellen?.find((t) => t.dienst === dienst);
-    if (!toestel) return;
-    const nieuw = { ...toestel, ...wijziging(toestel) };
-    Object.assign(toestel, nieuw);
-    const sleutel = `melding:${dienst}`;
-    this._bezig.add(sleutel);
-    this._render();
-    try {
-      this._meldingen = await this._hass.callWS({
-        type: "warmtepomp/melding_bewaren",
-        dienst,
-        aan: nieuw.aan,
-        soorten: nieuw.soorten,
-      });
-    } catch (err) {
-      this._melding(foutTekst(err));
-      await this._laadMeldingen();
-    } finally {
-      this._bezig.delete(sleutel);
-    }
-    this._render();
-  }
-
+  // Alleen een beheerder kan bij Configuratie; zonder die integratie zijn er
+  // geen pushmeldingen.
   _meldingenKaart() {
-    const m = this._meldingen;
-    const kop = '<h2 class="tussenkop">Meldingen</h2>';
-    if (!m) return `${kop}<section class="kaart"><p class="sub">Laden…</p></section>`;
-    if (m.fout) return `${kop}<section class="kaart waarschuwing">Meldingen laden mislukt: ${esc(m.fout)}</section>`;
-    const beheerder = !!this._hass?.user?.is_admin;
-    const toestellen = (m.toestellen || []).map((t) => {
-      const uit = !beheerder || this._bezig.has(`melding:${t.dienst}`) ? "disabled" : "";
-      const dienst = esc(t.dienst);
-      const soorten = (m.soorten || []).map((s) => {
-        const aan = t.soorten.includes(s.id);
-        return `<button class="vink ${aan ? "actief" : ""}" role="checkbox" aria-checked="${aan}" data-actie="melding-soort" data-dienst="${dienst}" data-waarde="${esc(s.id)}" ${uit}>
-          <span class="vakje" aria-hidden="true"></span><span><span class="vink-naam">${esc(s.naam)}</span><span class="sub">${esc(s.uitleg)}</span></span></button>`;
-      }).join("");
-      return `<section class="kaart">
-        <div class="schakelrij">
-          <div><div class="rij-titel">${esc(t.naam)}</div><div class="sub">${t.gebruiker ? `${esc(t.gebruiker)} · ` : ""}${t.aan ? `${t.soorten.length} van ${(m.soorten || []).length} soorten` : "geen pushmeldingen"}</div></div>
-          <button class="schakelaar ${t.aan ? "aan" : ""}" role="switch" aria-checked="${t.aan}" aria-label="Pushmeldingen naar ${esc(t.naam)}" data-actie="melding-aan" data-dienst="${dienst}" ${uit}><span></span></button>
-        </div>
-        ${t.aan ? `<div class="vinklijst">${soorten}</div>` : ""}
+    const configuratie = !!this._hass?.panels?.configuratie;
+    const tekst = configuratie
+      ? "Welke telefoon welke melding krijgt, staat in Configuratie."
+      : this._hass?.user?.is_admin
+        ? "Meldingen verschijnen in Home Assistant. Installeer de integratie Configuratie om ze ook op je telefoon te krijgen."
+        : "Een beheerder kiest in Configuratie welke telefoon welke melding krijgt.";
+    return `<h2 class="tussenkop">Meldingen</h2>
+      <section class="kaart schakelrij">
+        <div class="sub">${tekst}</div>
+        ${configuratie ? '<button class="knop licht" data-actie="meldingen">Meldingen</button>' : ""}
       </section>`;
-    }).join("");
-    return `${kop}
-      ${toestellen || '<section class="kaart"><p class="sub">Nog geen telefoon met de Home Assistant-app gekoppeld.</p></section>'}
-      <p class="sub uitleg">Pushmeldingen via de Home Assistant-app. Een nieuw gekoppelde telefoon krijgt niets tot hij hier aan staat.${beheerder ? "" : " Alleen een beheerder kan dit wijzigen."}</p>`;
   }
 
   // -- Instellingen ---------------------------------------------------------
@@ -2830,24 +2778,6 @@ const CSS = `
   .knoppen:empty { display: none; }
   .link { background: none; border: none; color: var(--wp-link); font: inherit; text-decoration: underline; cursor: pointer; }
 
-  .vinklijst { display: grid; gap: 4px; margin-top: 12px; }
-  .vink {
-    display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 8px 4px;
-    background: none; border: 0; border-radius: 8px; color: inherit; font: inherit; text-align: left; cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-  }
-  .vink:disabled { opacity: .5; cursor: default; }
-  .vink .vakje {
-    flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: 5px;
-    border: 2px solid var(--secondary-text-color); position: relative;
-  }
-  .vink.actief .vakje { background: var(--wp-groen); border-color: var(--wp-groen); }
-  .vink.actief .vakje::after {
-    content: ""; position: absolute; left: 5px; top: 1px; width: 5px; height: 10px;
-    border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
-  }
-  .vink-naam { display: block; font-size: 15px; }
-  .vink .sub { display: block; margin-top: 2px; }
   .schakelrij { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
   .schakelaar {
     flex: none; width: 52px; height: 32px; border-radius: 16px; border: none; padding: 0;

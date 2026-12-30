@@ -20,7 +20,6 @@ from custom_components.warmtepomp.beheer import LegionellaBeheer  # noqa: E402
 from custom_components.warmtepomp.const import (  # noqa: E402
     CONF_BOILER,
     CONF_BOILER_DOEL,
-    CONF_MELDING_DIENST,
 )
 
 AMS = ZoneInfo("Europe/Amsterdam")
@@ -45,6 +44,7 @@ class NepStore:
 class NepHass:
     def __init__(self):
         self.states = {}
+        self.data = {}
         self.aanroepen = []
         self.taken = []
         self.services = SimpleNamespace(async_call=self._call, async_services_for_domain=lambda d: {})
@@ -86,7 +86,7 @@ def omgeving(monkeypatch):
     hass.zet(BOILER, 48)
     entry = SimpleNamespace(
         data={CONF_BOILER_DOEL: DOEL, CONF_BOILER: BOILER},
-        options={CONF_MELDING_DIENST: "uit"},
+        options={},
         entry_id="abc",
     )
     return SimpleNamespace(hass=hass, entry=entry, klok=klok, timers=timers, meldingen=meldingen)
@@ -239,19 +239,14 @@ async def test_overgang_van_weekschema(omgeving):
     assert beheer.lopend is not None
 
 
-async def test_meldingen_per_telefoon_en_soort(omgeving):
+async def test_meldingen_naar_ontvangers_van_configuratie(omgeving):
     o = omgeving
-    o.hass.services.async_services_for_domain = lambda d: {
-        "mobile_app_a": None,
-        "mobile_app_b": None,
-        "notify": None,
+    kiest = {"gestart": ["notify.mobile_app_a"], "klaar": ["notify.mobile_app_a", "notify.mobile_app_b"]}
+    o.hass.data["configuratie"] = {
+        "versie": 1,
+        "ontvangers": lambda domein, soort: kiest.get(soort, []) if domein == "warmtepomp" else [],
     }
     beheer = await _beheer(o)
-    assert beheer.meldingen == {}  # oude optie "uit": niemand
-    await beheer.async_bewaar_melding("notify.mobile_app_a", True, ["gestart", "klaar", "mislukt"])
-    await beheer.async_bewaar_melding("notify.mobile_app_b", True, ["klaar", "onzin"])
-    assert beheer.meldingen["notify.mobile_app_b"]["soorten"] == ["klaar"]
-
     await beheer.async_evalueer()
     o.klok["nu"] = datetime(2026, 12, 7, 13, 0, tzinfo=AMS)
     await beheer.async_evalueer()
@@ -271,34 +266,25 @@ async def test_meldingen_per_telefoon_en_soort(omgeving):
     ]
 
 
-async def test_eerste_keer_krijgt_enige_telefoon_alles(omgeving):
+async def test_zonder_configuratie_alleen_in_ha(omgeving):
     o = omgeving
-    o.entry.options = {}
-    o.hass.config_entries = SimpleNamespace(
-        async_entries=lambda domein: [SimpleNamespace(data={"device_name": "Marks iPhone"})]
-    )
     beheer = await _beheer(o)
-    assert beheer.meldingen == {
-        "notify.mobile_app_marks_iphone": {
-            "aan": True,
-            "soorten": ["gestart", "klaar", "mislukt", "overbodig"],
-        }
-    }
-    # Bewaard, zodat een tweede telefoon later niets verandert.
-    assert "meldingen" in beheer._store.data
+    beheer.meldingen = {"notify.mobile_app_a": {"aan": True, "soorten": ["gestart"]}}
+    await beheer.async_evalueer()
+    o.klok["nu"] = datetime(2026, 12, 7, 13, 0, tzinfo=AMS)
+    await beheer.async_evalueer()
+    await asyncio.gather(*o.hass.taken)
+    assert o.meldingen == ["Legionellarun gestart"]
+    assert not [a for a in o.hass.aanroepen if a[0] == "notify"]
 
 
-async def test_eerste_keer_remote_telt_als_telefoon(omgeving):
-    # De iOS-app kan zich als "… Remote" registreren; dat is dan de echte.
-    o = omgeving
-    o.entry.options = {}
-    o.hass.config_entries = SimpleNamespace(
-        async_entries=lambda domein: [
-            SimpleNamespace(data={"device_name": "Mark’s iPhone Remote"}),
-        ]
-    )
-    beheer = await _beheer(o)
-    assert list(beheer.meldingen) == ["notify.mobile_app_marks_iphone_remote"]
+async def test_oude_keuzes_blijven_bewaard(omgeving):
+    oud = {"notify.mobile_app_a": {"aan": True, "soorten": ["klaar"]}}
+    beheer = LegionellaBeheer(omgeving.hass, omgeving.entry)
+    beheer._store.data = {"instellingen": beheer.instellingen.naar_dict(), "meldingen": oud}
+    await beheer.async_laad()
+    assert beheer.meldingen == oud
+    assert beheer._opslag_data()["meldingen"] == oud
 
 
 # -- zonnebuffer ----------------------------------------------------------------

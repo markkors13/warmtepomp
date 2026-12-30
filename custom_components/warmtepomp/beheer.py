@@ -45,13 +45,11 @@ from .const import (
     CONF_BUITEN,
     CONF_ENERGIE_WARM_WATER,
     CONF_LAADPLANNER,
-    CONF_MELDING_DIENST,
     CONF_NETVERMOGEN,
     CONF_NORMALE_TEMPERATUUR,
     CONF_WEER,
     CONF_ZONNEBUFFER,
-    MELDING_SOORTEN,
-    MELDING_UIT,
+    DOMAIN,
     OPSLAG_SLEUTEL,
     OPSLAG_VERSIE,
     SIGNAAL_BIJGEWERKT,
@@ -68,7 +66,7 @@ from .legionella import (
     kies_blok,
     venster,
 )
-from .meldingen import async_toestellen, ontvangers, opgeschoond, startinstellingen
+from .meldingen import ontvangers
 from .prognose import (
     ZonPeriode,
     lees_temperaturen,
@@ -140,7 +138,8 @@ class LegionellaBeheer:
         self.laatste: dict[str, Any] | None = None
         # Na "Stoppen": tot dit moment (einde van de dag) geen run.
         self.overslaan_tot: datetime | None = None
-        # Pushmeldingen per telefoon: {dienst: {"aan", "soorten"}}.
+        # Keuzes per telefoon van vóór Configuratie; die neemt ze één keer over.
+        # Ze blijven bewaard, zodat een oudere versie ze nog kent.
         self.meldingen: dict[str, dict[str, Any]] = {}
         self._timer: CALLBACK_TYPE | None = None
         # Warmte- en stroomtellers (WarmteTeller); gezet in async_setup_entry.
@@ -163,7 +162,6 @@ class LegionellaBeheer:
     async def async_laad(self) -> None:
         data = await self._store.async_load()
         if data is None:
-            self._start_meldingen()
             await self._store.async_save(self._opslag_data())
             return
         self.lopend = data.get("lopend")
@@ -187,22 +185,7 @@ class LegionellaBeheer:
         self.buffer = data.get("buffer")
         self.buffer_dag = data.get("buffer_dag")
         self.buffer_laatste = data.get("buffer_laatste")
-        if "meldingen" in data:
-            self.meldingen = opgeschoond(data["meldingen"], MELDING_SOORTEN)
-        elif self._start_meldingen():
-            await self._async_bewaar()
-
-    def _start_meldingen(self) -> bool:
-        """Eerste keer: de telefoon uit de oude optie krijgt alle meldingen."""
-        oud = self.entry.options.get(CONF_MELDING_DIENST)
-        if oud == MELDING_UIT:
-            self.meldingen = {}
-            return True
-        start = startinstellingen(self.hass, oud, MELDING_SOORTEN)
-        if start is None:
-            return False
-        self.meldingen = start
-        return True
+        self.meldingen = data.get("meldingen") or {}
 
     def _opslag_data(self) -> dict[str, Any]:
         return {
@@ -285,23 +268,6 @@ class LegionellaBeheer:
     @property
     def buffer_overschot(self) -> float:
         return float(self.entry.options.get(CONF_BUFFER_OVERSCHOT, STANDAARD_OVERSCHOT_W))
-
-    async def async_meldingen(self) -> dict[str, Any]:
-        """Telefoons en soorten meldingen, voor het paneel."""
-        return {
-            "toestellen": await async_toestellen(self.hass, self.meldingen, list(MELDING_SOORTEN)),
-            "soorten": [
-                {"id": soort, "naam": naam, "uitleg": uitleg}
-                for soort, (naam, uitleg) in MELDING_SOORTEN.items()
-            ],
-        }
-
-    async def async_bewaar_melding(self, dienst: str, aan: bool, soorten: list[str]) -> None:
-        self.meldingen = {
-            **self.meldingen,
-            dienst: {"aan": aan, "soorten": [s for s in MELDING_SOORTEN if s in soorten]},
-        }
-        await self._async_bewaar()
 
     # -- wijzigingen vanuit het paneel ------------------------------------------
 
@@ -809,7 +775,7 @@ class LegionellaBeheer:
 
     def _meld(self, soort: str, titel: str, tekst: str) -> None:
         """Pushmelding naar de telefoons die deze soort willen; anders in HA."""
-        diensten = ontvangers(self.hass, self.meldingen, soort)
+        diensten = ontvangers(self.hass, DOMAIN, soort)
         if not diensten:
             persistent_notification.async_create(
                 self.hass, tekst, title=titel, notification_id="warmtepomp_legionella"

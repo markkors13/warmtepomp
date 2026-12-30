@@ -104,7 +104,7 @@ class WarmtepompOptionsFlow(OptionsFlowWithReload):
                 self.hass.config_entries.async_update_entry(self.config_entry, data=data)
                 return self.async_create_entry(data=opties)
 
-        # Pushmeldingen stel je per telefoon in op het tabblad Instellingen.
+        # Pushmeldingen stel je per telefoon in bij Configuratie.
         opties = self.config_entry.options
         schema = vol.Schema(
             {

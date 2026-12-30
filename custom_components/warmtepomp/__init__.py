@@ -18,6 +18,7 @@ from .beheer import LegionellaBeheer, WarmtepompConfigEntry
 from .config_flow import _bestaat
 from .const import (
     DOMAIN,
+    MELDING_SOORTEN,
     MINOR_VERSIE,
     NIEUWE_ROLLEN,
     PANEEL_COMPONENT,
@@ -26,6 +27,7 @@ from .const import (
     STANDAARD_ENTITEITEN,
     VERVALLEN_ROLLEN,
 )
+from .meldingen import meld_aan, meld_af
 from .warmteteller import WarmteTeller
 from .websocket import async_registreer as async_registreer_websocket
 
@@ -86,6 +88,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: WarmtepompConfigEntry)
 async def async_setup_entry(hass: HomeAssistant, entry: WarmtepompConfigEntry) -> bool:
     beheer = LegionellaBeheer(hass, entry)
     await beheer.async_laad()
+    meld_aan(hass, DOMAIN, "Warmtepomp", MELDING_SOORTEN, beheer.meldingen)
+    entry.async_on_unload(lambda: meld_af(hass, DOMAIN))
     beheer.warmte = WarmteTeller(hass, entry)
     await beheer.warmte.async_laad()
     entry.runtime_data = beheer

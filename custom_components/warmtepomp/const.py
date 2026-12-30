@@ -165,10 +165,6 @@ VERVALLEN_ROLLEN: dict[int, list[str]] = {
 }
 
 # Opties.
-CONF_MELDING_DIENST = "melding_dienst"
-# Oude optie (één telefoon); nu per telefoon in het paneel. MELDING_UIT = geen push.
-MELDING_UIT = "uit"
-
 # Soorten pushmeldingen: id -> (naam, uitleg).
 MELDING_SOORTEN = {
     "gestart": ("Run gestart", "De boiler gaat omhoog voor een legionellarun."),
